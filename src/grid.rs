@@ -4,12 +4,13 @@ use rayon::prelude::*;
 use crate::consts::{C_0, EPS_0};
 use crate::fdtd::{ElectricMaterial, PmlParameters};
 use crate::mesh_loading::MeshConverter;
-use crate::prelude::load_from_path;
 use crate::prelude::*;
+use crate::prelude::{load_from_path, usize};
 use crate::util::grid_cells_iter;
 use crate::{into_par_iter, par_iter_mut};
 use derive_more::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};
 use glamx::{Pose3, Vec3};
+use ndarray::{Ix2, indices};
 use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::partitioning::{Bvh, BvhBuildStrategy};
 use parry3d::shape::SharedShape;
@@ -708,4 +709,84 @@ pub struct GridSizing {
     ///
     /// World-space typically includes all user inputs that are transformations / positions
     pub world_to_grid: Vec3,
+}
+
+/// Enum describing cells of a grid
+#[derive(Clone, Debug)]
+pub enum GridCells {
+    /// Entire grid
+    Full,
+    /// Box-shaped region of cells
+    ///
+    /// `start` and `end` are **inclusive**
+    Region {
+        start: GridIndex,
+        end: GridIndex,
+    },
+    /// List of specific cells.
+    Cells(Vec<GridIndex>),
+}
+
+impl GridCells {
+    /// Computes regions of a grid buffer that contain all grid cells as described in `self`.
+    pub(crate) fn compute_buffer_regions(
+        &self,
+        n_cells: GridIndex,
+        cell_count: usize,
+        field: VectorField
+    ) -> TaserResult<Vec<(VectorField, usize, usize)>> {
+        let buf_regions = match self {
+            GridCells::Full => vec![(field, 0, cell_count)],
+            GridCells::Region { start: pt1, end: pt2 } => {
+                let start = (*pt1).min(*pt2);
+                let end = (*pt1).max(*pt2);
+                if end.cmpge(n_cells).any() {
+                    Err(GridError::OutOfGrid {
+                        cell_idx: end, grid_cells: self.clone(), n_cells
+                    })?;
+                }
+
+                // TODO: optimization for regions spanning entire x-y dimensions of grid
+                // one buffer copy for each x-row of cells (x rows are contiguous in memory)
+                let dims = (end - start + 1).n_cells_to_3d().as_usizevec3();
+                let start3 = start.cell_idx_to_3d();
+                indices(Ix2(dims.z, dims.y))
+                    .into_iter()
+                    .map(|(z, y)| {
+                        let z = z as Index;
+                        let y = y as Index;
+                        let buf_start = GridIndex::from_uvec3(start3 + UVec3::new(0, y, z))
+                            .to_flat_idx(n_cells);
+                        (field, buf_start as usize, dims.x)
+                    })
+                    .collect::<Vec<_>>()
+            },
+            GridCells::Cells(cell_idxs) => {
+                // TODO: try sorting cell_idxs to reduce number of buffer copies?
+                cell_idxs
+                    .iter()
+                    .copied()
+                    .map(|cell_idx| {
+                        match cell_idx.cmplt(n_cells).all() {
+                            true => Ok((field, cell_idx.to_flat_idx(n_cells) as usize, 1)),
+                            false => Err(GridError::OutOfGrid {
+                                cell_idx, grid_cells: self.clone(), n_cells
+                            })?
+                        }
+                    })
+                    .collect::<TaserResult<Vec<_>>>()?
+            },
+        };
+        Ok(buf_regions)
+    }
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum GridError {
+    #[error("GridCells extends outside grid:\n Cell {cell_idx} in GridCells: {grid_cells:?}\n Grid n_cells: {n_cells}")]
+    OutOfGrid {
+        cell_idx: GridIndex,
+        grid_cells: GridCells,
+        n_cells: GridIndex
+    }
 }

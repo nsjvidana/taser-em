@@ -1,5 +1,5 @@
-use khal::backend::GpuBackendError;
 use crate::prelude::*;
+use khal::backend::GpuBackendError;
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -16,5 +16,5 @@ pub enum Error {
     #[error(transparent)]
     SourceError(#[from] SourceError),
     #[error(transparent)]
-    ReadbackError(#[from] FdtdReadbackError),
+    ReadbackError(#[from] GridError),
 }

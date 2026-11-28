@@ -343,14 +343,14 @@ impl FdtdTestbedViewer {
             let reads =
                 if let Some((s_axis, _, idx)) = slice_visual {
                     let axis = Axis::from(*s_axis);
-                    let region = FdtdReadbackType::Region {
+                    let region = GridCells::Region {
                         start: GridIndex::ZERO.with_axis(axis, *idx),
                         end: (self.n_cells - 1).with_axis(axis, *idx),
                     };
                     vec![(region, self.vector_field_visual)]
                 }
                 else {
-                    vec![(FdtdReadbackType::Full, self.vector_field_visual)]
+                    vec![(GridCells::Full, self.vector_field_visual)]
                 };
             self.readback.set_field_reads(backend, state, reads)?;
             *update_readback = false;

@@ -466,7 +466,7 @@ pub fn aux_grid_update(
     let is_correction_cell = dir_local_idx > 0 && dir_local_idx <= num_correction_cells;
     let sub_enable = is_correction_cell as usize;
     let corr_idx_offset =
-        if is_positive_dir { dir_local_idx - 1 * sub_enable }
+        if is_positive_dir { dir_local_idx - sub_enable }
         else { num_correction_cells - dir_local_idx * sub_enable };
     let correction_idx = corrections_start as usize + corr_idx_offset;
 

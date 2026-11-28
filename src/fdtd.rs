@@ -6,7 +6,6 @@ use crate::gpu_util::*;
 use crate::prelude::*;
 use derivative::Derivative;
 use khal::backend::*;
-use ndarray::{Ix2, indices};
 use parry3d::bounding_volume::Aabb;
 use parry3d::shape::{Cuboid, SharedShape};
 use std::num::{NonZeroI32, NonZeroU32};
@@ -736,18 +735,21 @@ impl FdtdStateReadback {
     /// Set the readbacks for vector fields that will be submitted by [`request_field_reads`](Self::request_field_reads).
     ///
     /// Automatically [`resize`](Self::resize)s `self` for reading back `state`
+    ///
+    /// While readback requests for all cells in [`GridCells::Cells`] are submitted at once, it can b
+    /// a slow for large amounts of cells.
     pub fn set_field_reads<BC: BoundaryConditionTypes>(
         &mut self,
         backend: &GpuBackend,
         state: &FdtdLossyState<BC>,
-        reads: Vec<(FdtdReadbackType, VectorField)>,
+        reads: Vec<(GridCells, VectorField)>,
     ) -> TaserResult<()> {
         let n_cells = state.grid_sizing.n_cells;
         let cell_count = n_cells.element_product() as usize;
 
         let buf_regions = reads
             .into_iter()
-            .map(|(read_type, field)| read_type.compute_buffer_regions(n_cells, cell_count, field))
+            .map(|(cells, field)| cells.compute_buffer_regions(n_cells, cell_count, field))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten()
@@ -764,7 +766,7 @@ impl FdtdStateReadback {
         state: &FdtdLossyState<BC>,
         field: VectorField,
     ) -> TaserResult<()> {
-        self.set_field_reads(backend, state, vec![(FdtdReadbackType::Full, field)])
+        self.set_field_reads(backend, state, vec![(GridCells::Full, field)])
     }
 
     /// Resize buffer lengths to fit reading back vector fields from `state`
@@ -904,78 +906,6 @@ impl FdtdStateReadback {
                 })
                 .collect()
         }
-    }
-}
-
-/// Select parts of the grid to update in a readback request
-#[derive(Clone, Debug)]
-pub enum FdtdReadbackType {
-    /// Read back entire grid
-    Full,
-    /// Read back box-shaped region of cells
-    ///
-    /// `start` and `end` are **inclusive**
-    Region {
-        start: GridIndex,
-        end: GridIndex,
-    },
-    /// Read back specific cells only.
-    ///
-    /// While readback requests for these all cells are submitted at once, this can be a slow for large
-    /// amounts of cells.
-    Cells(Vec<GridIndex>),
-}
-
-impl FdtdReadbackType {
-    pub(crate) fn compute_buffer_regions(
-        &self,
-        n_cells: GridIndex,
-        cell_count: usize,
-        field: VectorField
-    ) -> TaserResult<Vec<(VectorField, usize, usize)>> {
-        let buf_regions = match self {
-            FdtdReadbackType::Full => vec![(field, 0, cell_count)],
-            FdtdReadbackType::Region { start: pt1, end: pt2 } => {
-                let start = (*pt1).min(*pt2);
-                let end = (*pt1).max(*pt2);
-                if end.cmpge(n_cells).any() {
-                    Err(FdtdReadbackError::OutOfGrid {
-                        cell_idx: end, readback: self.clone(), n_cells
-                    })?;
-                }
-
-                // TODO: optimization for regions spanning entire x-y dimensions of grid
-                // one buffer copy for each x-row of cells (x rows are contiguous in memory)
-                let dims = (end - start + 1).n_cells_to_3d().as_usizevec3();
-                let start3 = start.cell_idx_to_3d();
-                indices(Ix2(dims.z, dims.y))
-                    .into_iter()
-                    .map(|(z, y)| {
-                        let z = z as Index;
-                        let y = y as Index;
-                        let buf_start = GridIndex::from_uvec3(start3 + UVec3::new(0, y, z))
-                            .to_flat_idx(n_cells);
-                        (field, buf_start as usize, dims.x)
-                    })
-                    .collect::<Vec<_>>()
-            },
-            FdtdReadbackType::Cells(cell_idxs) => {
-                // TODO: try sorting cell_idxs to reduce number of buffer copies?
-                cell_idxs
-                    .iter()
-                    .copied()
-                    .map(|cell_idx| {
-                        match cell_idx.cmplt(n_cells).all() {
-                            true => Ok((field, cell_idx.to_flat_idx(n_cells) as usize, 1)),
-                            false => Err(FdtdReadbackError::OutOfGrid {
-                                cell_idx, readback: self.clone(), n_cells
-                            })?
-                        }
-                    })
-                    .collect::<TaserResult<Vec<_>>>()?
-            },
-        };
-        Ok(buf_regions)
     }
 }
 
@@ -1332,15 +1262,5 @@ impl FdtdSimulationMode {
             #[cfg(feature = "dim2")]
             Self::TransverseElectricZ => e.xy().length(),
         }
-    }
-}
-
-#[derive(thiserror::Error, Debug)]
-pub enum FdtdReadbackError {
-    #[error("Readback bounds extend outside grid:\n Cell {cell_idx} in Readback: {readback:?}\n Grid n_cells: {n_cells}")]
-    OutOfGrid {
-        cell_idx: GridIndex,
-        readback: FdtdReadbackType,
-        n_cells: GridIndex
     }
 }
