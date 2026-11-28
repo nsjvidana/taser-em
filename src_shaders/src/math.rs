@@ -85,7 +85,7 @@ pub trait VectorValueExt: Sized {
     ///
     /// # Panics
     /// Panics when `self` has no component along `axis`.
-    fn with_axis(self, axis: Axis, v: Self::Element) -> Self;
+    fn with_axis(self, axis: impl Into<Axis>, v: Self::Element) -> Self;
 }
 
 macro_rules! dim1_or_else {
@@ -183,9 +183,9 @@ macro_rules! impl_vector_value_ext {
             }
 
             #[inline]
-            fn with_axis(self, axis: Axis, v: Self::Element) -> Self {
+            fn with_axis(self, axis: impl Into<Axis>, v: Self::Element) -> Self {
                 let mut selff = self;
-                selff.dyn_insert(axis, v);
+                selff.dyn_insert(axis.into(), v);
                 selff
             }
         }
@@ -502,7 +502,7 @@ unsafe impl Pod for Axis {}
 
 /// The axes that are in the computational domain. EM waves only propagate in spaces that these axes
 /// form (Z axis in 1D; X-Y plane in 2D; X-Y-Z space in 3D).
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
 pub enum SpatialAxis {
     #[cfg(not(feature = "dim1"))]
@@ -673,41 +673,6 @@ pub trait GpuDynamicIndex<Idx: ?Sized> {
     fn dyn_insert(&mut self, index: Idx, val: Self::Output);
 }
 
-macro_rules! impl_vector_gpu_indexing_1d {
-    ($v:ident, $elem_ty:ty, $axis_ty:ty) => {
-        impl GpuDynamicIndex<$axis_ty> for $v {
-            type Output = $elem_ty;
-            
-            #[inline]
-            fn dyn_idx(&self, index: $axis_ty) -> Self::Output {
-                cfg_select! {
-                    target_arch = "spirv" => {
-                        *self
-                    }
-                    _ => {
-                        (&unsafe { &*(self as *const $v as *const [Self::Output; 1]) }) [index as usize]
-                    }
-                }
-            }
-            
-            #[inline]
-            fn dyn_insert(&mut self, index: $axis_ty, val: Self::Output) {
-                cfg_select! {
-                    target_arch = "spirv" => {
-                        *self = val;
-                    }
-                    _ => {
-                        (&mut unsafe { &mut *(self as *mut $v as *mut [Self::Output; 1]) }) [index as usize] = val;
-                    }
-                }
-            }
-        }
-    };
-}
-
-impl_vector_gpu_indexing_1d!(Index, Index, Axis);
-impl_vector_gpu_indexing_1d!(Real, Real, Axis);
-
 macro_rules! impl_vector_gpu_indexing {
     ($v:ident, $elem_ty:ty, $axis_ty:ty, $dims: expr) => {
         impl GpuDynamicIndex<$axis_ty> for $v {
@@ -746,10 +711,33 @@ impl_vector_gpu_indexing!(UVec3, Index, Axis, 3);
 impl_vector_gpu_indexing!(Vec3, Real, Axis, 3);
 impl_vector_gpu_indexing!(Vec4, Real, Axis, 4);
 
+#[cfg(feature = "dim1")]
+macro_rules! impl_vector_gpu_indexing_1d {
+    ($v:ident, $elem_ty:ty, $axis_ty:ty) => {
+        impl GpuDynamicIndex<$axis_ty> for $v {
+            type Output = $elem_ty;
+
+            #[inline]
+            fn dyn_idx(&self, index: $axis_ty) -> Self::Output {
+                if index != <$axis_ty>::Z { panic!("vector index {index:?} out of bounds"); }
+                *self
+            }
+
+            #[inline]
+            fn dyn_insert(&mut self, index: $axis_ty, val: Self::Output) {
+                if index != <$axis_ty>::Z { panic!("vector index {index:?} out of bounds"); }
+                *self = val;
+            }
+        }
+    };
+}
+
 cfg_select! {
     feature = "dim1" => {
         impl_vector_gpu_indexing_1d!(Vect, Real, SpatialAxis);
         impl_vector_gpu_indexing_1d!(GridIndex, Index, SpatialAxis);
+        impl_vector_gpu_indexing_1d!(Index, Index, Axis);
+        impl_vector_gpu_indexing_1d!(Real, Real, Axis);
     }
     _ => {
         impl_vector_gpu_indexing!(Vect, Real, SpatialAxis, DIM);
