@@ -342,8 +342,8 @@ impl FdtdTestbedViewer {
                 if let Some((s_axis, _, idx)) = slice_visual {
                     let axis = Axis::from(*s_axis);
                     let region = GridCells::Region {
-                        start: GridIndex::ZERO.with_axis(axis, *idx),
-                        end: (self.n_cells - 1).with_axis(axis, *idx),
+                        start: Coordinates::CellIndex(GridIndex::ZERO.with_axis(axis, *idx)),
+                        end: Coordinates::CellIndex((self.n_cells - 1).with_axis(axis, *idx)),
                     };
                     vec![(region, self.vector_field_visual)]
                 }

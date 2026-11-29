@@ -752,7 +752,7 @@ impl FdtdStateReadback {
 
         let buf_regions = reads
             .into_iter()
-            .map(|(cells, field)| cells.compute_buffer_regions(n_cells, cell_count, field))
+            .map(|(cells, field)| cells.compute_buffer_regions(&state.grid_sizing, cell_count, field))
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .flatten()

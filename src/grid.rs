@@ -714,6 +714,49 @@ pub struct GridSizing {
     pub world_to_grid: Vec3,
 }
 
+/// Coordinates in world-space, grid-space, or grid indices
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Coordinates {
+    /// World-space posiiton
+    World(Vect),
+    /// Grid-space position
+    Grid(Vect),
+    /// Grid index
+    CellIndex(GridIndex),
+}
+
+impl Coordinates {
+    /// `self` as a position in world-space
+    pub fn world_pos(&self, grid_sizing: &GridSizing) -> Vect {
+        match self {
+            Coordinates::World(pos) => *pos,
+            Coordinates::Grid(pos) => pos - Vect::from_vec3(grid_sizing.world_to_grid),
+            Coordinates::CellIndex(idx) =>
+                idx.as_vect() * grid_sizing.cell_size - Vect::from_vec3(grid_sizing.world_to_grid),
+        }
+    }
+
+    /// `self` as a position in grid-space
+    pub fn grid_pos(&self, grid_sizing: &GridSizing) -> Vect {
+        match self {
+            Coordinates::World(pos) => pos + Vect::from_vec3(grid_sizing.world_to_grid),
+            Coordinates::Grid(pos) => *pos,
+            Coordinates::CellIndex(idx) => idx.as_vect(),
+        }
+    }
+
+    /// `self` as an index of a grid cell
+    pub fn cell_idx(&self, grid_sizing: &GridSizing) -> GridIndex {
+        match self {
+            Coordinates::CellIndex(idx) => *idx,
+            Coordinates::World(..) | Coordinates::Grid(..) =>
+                (self.grid_pos(grid_sizing) / grid_sizing.cell_size)
+                    .round()
+                    .as_grid_index(),
+        }
+    }
+}
+
 /// Enum describing cells of a grid
 #[derive(Clone, Debug)]
 pub enum GridCells {
@@ -723,26 +766,29 @@ pub enum GridCells {
     ///
     /// `start` and `end` are **inclusive**
     Region {
-        start: GridIndex,
-        end: GridIndex,
+        start: Coordinates,
+        end: Coordinates,
     },
     /// List of specific cells.
-    Cells(Vec<GridIndex>),
+    Cells(Vec<Coordinates>),
 }
 
 impl GridCells {
     /// Computes regions of a grid buffer that contain all grid cells as described in `self`.
     pub(crate) fn compute_buffer_regions(
         &self,
-        n_cells: GridIndex,
+        grid_sizing: &GridSizing,
         cell_count: usize,
         field: VectorField
     ) -> TaserResult<Vec<(VectorField, usize, usize)>> {
+        let n_cells = grid_sizing.n_cells;
         let buf_regions = match self {
             GridCells::Full => vec![(field, 0, cell_count)],
-            GridCells::Region { start: pt1, end: pt2 } => {
-                let start = (*pt1).min(*pt2);
-                let end = (*pt1).max(*pt2);
+            GridCells::Region { start, end } => {
+                let pt1 = start.cell_idx(grid_sizing);
+                let pt2 = end.cell_idx(grid_sizing);
+                let start = pt1.min(pt2);
+                let end = pt1.max(pt2);
                 if end.cmpge(n_cells).any() {
                     Err(GridError::OutOfGrid {
                         cell_idx: end, grid_cells: self.clone(), n_cells
@@ -764,12 +810,13 @@ impl GridCells {
                     })
                     .collect::<Vec<_>>()
             },
-            GridCells::Cells(cell_idxs) => {
+            GridCells::Cells(coords) => {
                 // TODO: try sorting cell_idxs to reduce number of buffer copies?
-                cell_idxs
+                coords
                     .iter()
                     .copied()
-                    .map(|cell_idx| {
+                    .map(|c| {
+                        let cell_idx = c.cell_idx(grid_sizing);
                         match cell_idx.cmplt(n_cells).all() {
                             true => Ok((field, cell_idx.to_flat_idx(n_cells) as usize, 1)),
                             false => Err(GridError::OutOfGrid {
@@ -778,7 +825,7 @@ impl GridCells {
                         }
                     })
                     .collect::<TaserResult<Vec<_>>>()?
-            },
+            }
         };
         Ok(buf_regions)
     }
