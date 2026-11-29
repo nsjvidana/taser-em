@@ -89,11 +89,9 @@ impl FdtdTestbedViewer {
         let mut scene = SceneNode3d::default();
 
         let grid_sizing = state.grid_sizing;
-        let GridSizing {
-            n_cells, world_to_grid
-        } = grid_sizing;
+        let GridSizing { n_cells, world_to_grid, .. } = grid_sizing;
         let cell_size = state.fdtd_parameters.cell_size;
-        visualization_mode.initialize(&mut scene, grid_sizing, cell_size);
+        visualization_mode.initialize(&mut scene, grid_sizing);
 
         // Default lighting
         let cam_light = cfg_select! {
@@ -430,7 +428,6 @@ pub enum VisualizationMode {
         /// This gets disabled manually once a readback is updated.
         update_readback: bool,
         grid_sizing: GridSizing,
-        cell_size: Vect
     },
 }
 
@@ -480,9 +477,8 @@ impl VisualizationMode {
         &mut self,
         #[cfg_attr(feature = "dim1", allow(unused_variables))] scene: &mut SceneNode3d,
         grid_sizing: GridSizing,
-        cell_size: Vect,
     ) {
-        let n_cells = grid_sizing.n_cells;
+        let GridSizing { n_cells, cell_size, .. } = grid_sizing;
         let cell_count = n_cells.element_product();
         let cell_positions = into_par_iter!(0..cell_count)
             .map(|flat_idx| {
@@ -540,10 +536,9 @@ impl VisualizationMode {
                     instanced_cube, instances,
                     color_mode, alpha_mode, alpha,
                     slice_visual, update_readback: _,
-                    grid_sizing: grid_sizing_stored, cell_size: cell_size_stored,
+                    grid_sizing: grid_sizing_stored,
                 } => {
                     *grid_sizing_stored = grid_sizing;
-                    *cell_size_stored = cell_size;
                     *instanced_cube = scene
                         .add_cube(cell_size.x, cell_size.y, cell_size.z)
                         .set_alpha_mode(*alpha_mode)
@@ -562,14 +557,14 @@ impl VisualizationMode {
     pub fn slice_visual(&mut self, axis: SpatialAxis, position: Real) {
         let Self::Cubes {
             instanced_cube, instances,
-            grid_sizing, cell_size,
+            grid_sizing: GridSizing { world_to_grid, cell_size, .. },
             slice_visual, update_readback,
             ..
         } = self;
         *update_readback = true;
 
         let axis3 = Axis::from(axis);
-        let idx = ((position + grid_sizing.world_to_grid[axis3]) / cell_size[axis])
+        let idx = ((position + world_to_grid[axis3]) / cell_size[axis])
             .round() as Index;
         let slice_instances = par_iter!(instances)
             .filter_map(|data| {
@@ -695,7 +690,7 @@ impl VisualizationMode {
                 #[cfg(feature = "dim3")]
                 VisualizationMode::Cubes {
                     instanced_cube, instances, color_mode,
-                    grid_sizing, cell_size,..
+                    grid_sizing: GridSizing { n_cells, cell_size, .. }, ..
                 } => {
                     instanced_cube.apply_to_object_mut(&mut |o| {
                         let magnitudes = get_magnitudes();
@@ -708,7 +703,7 @@ impl VisualizationMode {
                             .for_each(|(color, pos)| {
                                 let idx = (Vect::from_vec3(*pos) / Vect::from_vec3(*cell_size))
                                     .as_grid_index()
-                                    .to_flat_idx(grid_sizing.n_cells);
+                                    .to_flat_idx(*n_cells);
                                 let c = color_mode.compute_color(magnitudes[idx as usize]);
                                 *color = [c.r, c.g, c.b, c.a];
                             });
@@ -742,10 +737,10 @@ impl Default for VisualizationMode {
                 grid_sizing: GridSizing {
                     n_cells: GridIndex::ZERO,
                     world_to_grid: Vec3::NAN,
+                    cell_size: Vect::NAN
                 },
                 slice_visual: None,
                 update_readback: false,
-                cell_size: Vect::NAN,
             }
         }
     }

@@ -700,8 +700,11 @@ impl LoHiWidths {
     }
 }
 
+/// Contains info on size of a grid and world-to-grid transform for the grid.
 #[derive(Copy, Clone, Debug)]
 pub struct GridSizing {
+    /// Size of each cell in the grid
+    pub cell_size: Vect,
     /// Grid dimensions in cells
     pub n_cells: GridIndex,
     /// Translation that brings simulation objects (e.g. [`MaterialRegion`], [`Source`]) from world-space

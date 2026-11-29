@@ -175,7 +175,7 @@ impl FdtdLossySimulation {
             GridSizingMode::Custom(n_cells) => (n_cells, Vec3::ZERO),
         };
 
-        GridSizing { n_cells, world_to_grid }
+        GridSizing { cell_size, n_cells, world_to_grid }
     }
 
     /// Compute the bounding box surrounding all [`MaterialRegion`]s in the simulation.
@@ -192,13 +192,16 @@ impl FdtdLossySimulation {
     ///
     /// This is useful for ensuring space between PMLs and measurement planes.
     /// (e.g. subtracting 1 `cell_size` from maximum to keep a 1-cell space between a reflectance measurement plane and PMLs)
+    ///
+    /// # Performance
+    /// This function uses [`compute_grid_sizing`](Self::compute_grid_sizing) internally, which can be slow.
     pub fn problem_space_world(&self, stability: &FdtdStability) -> (Vect, Vect) {
-        let GridSizing { n_cells, world_to_grid } = self.compute_grid_sizing(stability);
+        let GridSizing { cell_size, n_cells, world_to_grid } = self.compute_grid_sizing(stability);
         let (min, max) = self.problem_space_from_n_cells(n_cells);
         let grid_to_world = -Vect::from_vec3(world_to_grid);
         (
-            min.as_vect() * self.fdtd_parameters.cell_size + grid_to_world,
-            (max.as_vect() + 0.5) * self.fdtd_parameters.cell_size + grid_to_world,
+            min.as_vect() * cell_size + grid_to_world,
+            (max.as_vect() + 0.5) * cell_size + grid_to_world,
         )
     }
 
@@ -299,7 +302,7 @@ impl FdtdLossySimulation {
             cell_size, dt, ..
         } = sim.fdtd_parameters;
 
-        let GridSizing { n_cells, world_to_grid } = grid_sizing;
+        let GridSizing { n_cells, world_to_grid, .. } = grid_sizing;
         let n_cells3 = n_cells.n_cells_to_3d();
 
         let grid_mats = sim.create_material_grid(world_to_grid, n_cells);
