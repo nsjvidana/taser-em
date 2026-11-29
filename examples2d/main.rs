@@ -8,7 +8,7 @@ use taser_em_testbed2d::{ColorMode, FdtdTestbedViewer, VisualizationMode, re_exp
 
 #[kiss3d::main]
 async fn main() {
-    let example = Example::BinaryGrating;
+    let example = Example::DipoleAntenna;
     match example {
         Example::Suzanne => suzanne_cross_section().await.unwrap(),
         Example::DipoleAntenna => dipole_antenna().await.unwrap(),
@@ -154,19 +154,18 @@ pub async fn dipole_antenna() -> anyhow::Result<()> {
     simulation.add_dipole(dipole, Source::gaussian_max_f(freq, 1., dt));
 
     // Instantaneous and time-averaged power flux sensors
+    let flux_sensor_pos = Vect::ZERO
+        .with_x(-(stability.spacer_region_widths[SpatialAxis::X].hi as Real * cell_size.x) * 0.90);
     let flux = simulation.add_flux_sensor(
         InstantPowerFluxSensor {
             axis: SpatialAxis::X,
-            position: -(stability.spacer_region_widths[SpatialAxis::X].hi as Real * cell_size.x) * 0.90,
+            position: flux_sensor_pos.x,
             direction: Direction::Negative,
         }
     );
     let flux_dft = Arc::new(PowerFluxDftSensor {
         axis: SpatialAxis::X,
-        position: Vect::new(
-            -(stability.spacer_region_widths[SpatialAxis::X].hi as Real * cell_size.x) * 0.90,
-            0.
-        ),
+        position: Coordinates::World(flux_sensor_pos),
         size: None,
         direction: Direction::Negative,
         frequencies: frequencies_from_range((freq * 0.5)..=(freq * 1.5), dft_resolution),
@@ -293,9 +292,9 @@ pub async fn benchmark_all() -> anyhow::Result<()> {
     let frequencies = frequencies_from_range(0.0..=(freq * 2.), dft_resolution);
     let flux_dft = Arc::new(PowerFluxDftSensor {
         axis: SpatialAxis::X,
-        position: Vect::new(
-            -(stability.spacer_region_widths[SpatialAxis::X].hi as Real * cell_size.x) * 0.90,
-            0.
+        position: Coordinates::World(
+            Vect::ZERO
+                .with_x(-(stability.spacer_region_widths[SpatialAxis::X].hi as Real * cell_size.x) * 0.90)
         ),
         size: None,
         direction: Direction::Negative,

@@ -1,8 +1,5 @@
-use crate::boundary::BoundaryConditionTypes;
-use crate::dft::{DftError, DftRegion, DftRegionStates, DftRegionsHook};
-use crate::fdtd::*;
 use crate::gpu_util::CreateGpuBuffer;
-use crate::prelude::TaserResult;
+use crate::prelude::*;
 use itertools::Itertools;
 use khal::backend::{Backend, Buffer, DispatchGrid, GpuBackend, GpuBuffer, GpuPass, GpuReadback};
 use std::sync::Arc;
@@ -14,8 +11,8 @@ use taser_em_shaders::sensor::*;
 pub struct PowerFluxDftSensor {
     /// Axis that's normal to the flux measurement plane
     pub axis: SpatialAxis,
-    /// Position of the center of measurement plane in world coordinates
-    pub position: Vect,
+    /// Position of the center of measurement plane
+    pub position: Coordinates,
     /// Size of power flux measurement plane. Make this [`None`] if you want to measure
     /// along an entire slice of the grid (plane size becomes infinite).
     ///
@@ -166,7 +163,7 @@ impl PowerFluxDftStates {
     pub fn new(backend: &GpuBackend, args: StateConstructionArgs, sensors: &[Arc<PowerFluxDftSensor>]) -> TaserResult<Self> {
         if sensors.is_empty() { return Err(PowerFluxError::NoSensors.into()) }
         
-        let grid_sizing = args.grid_sizing;
+        let grid_sizing = &args.grid_sizing;
         let n_cells = grid_sizing.n_cells;
         let cell_size = args.simulation.fdtd_parameters.cell_size;
         let world_to_grid = Vect::from_vec3(grid_sizing.world_to_grid);
@@ -188,7 +185,7 @@ impl PowerFluxDftStates {
                 let sensor = &*desc.ptr;
                 let (plane_min, plane_max) = {
                     // temporarily move into grid space
-                    let mut pos = sensor.position + world_to_grid;
+                    let mut pos = sensor.position.grid_pos(grid_sizing);
                     // snap pos along plane normal to center of a grid cell
                     pos[sensor.axis] = ((pos[sensor.axis] / cell_size[sensor.axis]).floor() + 0.5)
                         * cell_size[sensor.axis];
