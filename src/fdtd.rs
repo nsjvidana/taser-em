@@ -303,7 +303,6 @@ impl FdtdLossySimulation {
         } = sim.fdtd_parameters;
 
         let GridSizing { n_cells, world_to_grid, .. } = grid_sizing;
-        let n_cells3 = n_cells.n_cells_to_3d();
 
         let grid_mats = sim.create_material_grid(world_to_grid, n_cells);
         let pml_coeffs = PmlCoefficientsGrid::new(&grid_mats, sim.pml_parameters, dt);
@@ -311,7 +310,6 @@ impl FdtdLossySimulation {
 
         let cell_count = n_cells.element_product();
 
-        let world_to_grid = Vect::from_vec3(world_to_grid3);
         let (problem_space_min, problem_space_max) = sim.problem_space_from_n_cells(n_cells);
 
         let flat_idx_incrs = {
@@ -363,8 +361,7 @@ impl FdtdLossySimulation {
                 source_states: SourceStates::new(
                     backend,
                     sim,
-                    n_cells3,
-                    world_to_grid,
+                    &grid_sizing,
                     problem_space_min.cell_idx_to_3d(),
                     problem_space_max.cell_idx_to_3d()
                 )?,

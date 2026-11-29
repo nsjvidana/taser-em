@@ -98,12 +98,10 @@ pub async fn yagi_uda_antenna() -> anyhow::Result<()> {
     }
 
     // Source injection in antenna feed gap
-    let dipole = Dipole {
-        dipole_type: DipoleType::Electric,
-        position: feed_center + Vec3::new(1., 0., 1.) * (elem_thickness / 2.),
-        t_start: 0.0,
-        moment: Vec3::Y,
-    };
+    let dipole = Dipole::electric(
+        feed_center + Vec3::new(1., 0., 1.) * (elem_thickness / 2.),
+        Vec3::Y
+    );
     simulation.add_dipole(dipole, Source::sin_cycle(freq, dt).repeat(20));
 
     // Set up buffers and pipeline

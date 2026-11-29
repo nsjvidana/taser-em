@@ -194,12 +194,12 @@ impl SourceStates {
     pub fn new(
         backend: &GpuBackend,
         sim: &FdtdLossySimulation,
-        n_cells3: UVec3,
-        world_to_grid: Vect,
+        grid_sizing: &GridSizing,
         problem_space_min: UVec3,
         problem_space_max: UVec3,
     ) -> TaserResult<Self> {
-        let n_cells = GridIndex::from_uvec3(n_cells3);
+        let n_cells = grid_sizing.n_cells;
+        let n_cells3 = n_cells.n_cells_to_3d();
 
         let tfsf_dispatch_data = TfsfStates::new(
             backend,
@@ -215,7 +215,7 @@ impl SourceStates {
         Ok(Self {
             src_h: src_components_zero.create_gpu_buffer(backend)?,
             src_dn: src_components_zero.create_gpu_buffer(backend)?,
-            dipole_states: DipoleStates::new(backend, sim, world_to_grid, n_cells)?,
+            dipole_states: DipoleStates::new(backend, sim, grid_sizing, n_cells)?,
             tfsf_states: tfsf_dispatch_data,
         })
     }
@@ -231,7 +231,7 @@ pub struct Dipole {
     /// Choose between an electric and magnetic dipole source.
     pub dipole_type: DipoleType,
     /// The position in space where the source should be injected.
-    pub position: Vect,
+    pub position: Coordinates,
     /// The time (in the simulation, not real-time) when the source begins injection (in seconds).
     pub t_start: f32,
     /// The axis on which the dipole moves. Must be a unit vector, unless
@@ -240,11 +240,13 @@ pub struct Dipole {
 }
 
 impl Dipole {
-    /// Construct electric dipole
+    /// Construct electric dipole.
+    ///
+    /// `position` is in world-space
     pub fn electric(position: Vect, moment: Vec3) -> Self {
         Self {
             dipole_type: DipoleType::Electric,
-            position,
+            position: Coordinates::World(position),
             t_start: 0.0,
             moment,
         }
@@ -293,7 +295,7 @@ impl DipoleStates {
     pub fn new(
         backend: &GpuBackend,
         sim: &FdtdLossySimulation,
-        world_to_grid: Vect,
+        grid_sizing: &GridSizing,
         n_cells: GridIndex
     ) -> TaserResult<Option<Self>> {
         let FdtdParameters {
@@ -307,7 +309,7 @@ impl DipoleStates {
                 let vals = &source.data_points;
                 if vals.is_empty() { return None; }
 
-                let pos = (world_to_grid + position) / cell_size;
+                let pos = position.grid_pos(grid_sizing) / cell_size;
                 let cell_grid_idx = pos.round().as_grid_index();
                 if pos.cmplt(Vect::ZERO).any() || cell_grid_idx.cmpge(n_cells).any() {
                     return Some(Err(
