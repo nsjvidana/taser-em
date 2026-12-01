@@ -775,15 +775,13 @@ pub enum GridCells {
 
 impl GridCells {
     /// Computes regions of a grid buffer that contain all grid cells as described in `self`.
-    pub(crate) fn compute_buffer_regions(
-        &self,
-        grid_sizing: &GridSizing,
-        cell_count: usize,
-        field: VectorField
-    ) -> TaserResult<Vec<(VectorField, usize, usize)>> {
+    ///
+    /// Returned iterator yields `(offset, count)` items, where `offset` is the offset of grid buffer and
+    /// `count` is the number of elements starting from that `offset`.
+    pub fn compute_buffer_regions(&self, grid_sizing: &GridSizing) -> TaserResult<Vec<(usize, usize)>> {
         let n_cells = grid_sizing.n_cells;
         let buf_regions = match self {
-            GridCells::Full => vec![(field, 0, cell_count)],
+            GridCells::Full => vec![(0, n_cells.element_product() as usize)],
             GridCells::Region { start, end } => {
                 let pt1 = start.cell_idx(grid_sizing);
                 let pt2 = end.cell_idx(grid_sizing);
@@ -806,7 +804,7 @@ impl GridCells {
                         let y = y as Index;
                         let buf_start = GridIndex::from_uvec3(start3 + UVec3::new(0, y, z))
                             .to_flat_idx(n_cells);
-                        (field, buf_start as usize, dims.x)
+                        (buf_start as usize, dims.x)
                     })
                     .collect::<Vec<_>>()
             },
@@ -818,7 +816,7 @@ impl GridCells {
                     .map(|c| {
                         let cell_idx = c.cell_idx(grid_sizing);
                         match cell_idx.cmplt(n_cells).all() {
-                            true => Ok((field, cell_idx.to_flat_idx(n_cells) as usize, 1)),
+                            true => Ok((cell_idx.to_flat_idx(n_cells) as usize, 1)),
                             false => Err(GridError::OutOfGrid {
                                 cell_idx, grid_cells: self.clone(), n_cells
                             })?

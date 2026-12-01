@@ -744,13 +744,16 @@ impl FdtdStateReadback {
         state: &FdtdLossyState<BC>,
         reads: Vec<(GridCells, VectorField)>,
     ) -> TaserResult<()> {
-        let n_cells = state.grid_sizing.n_cells;
-        let cell_count = n_cells.element_product() as usize;
-
         let buf_regions = reads
             .into_iter()
-            .map(|(cells, field)| cells.compute_buffer_regions(&state.grid_sizing, cell_count, field))
-            .collect::<Result<Vec<_>, _>>()?
+            .map(|(cells, field)| Ok(
+                cells
+                    .compute_buffer_regions(&state.grid_sizing)?
+                    .into_iter()
+                    .map(|(off, count)| (field, off, count))
+                    .collect::<Vec<_>>()
+            ))
+            .collect::<TaserResult<Vec<_>>>()?
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
