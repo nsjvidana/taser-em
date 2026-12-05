@@ -785,6 +785,10 @@ pub struct ComplexVec3 {
 }
 
 impl ComplexVec3 {
+    pub fn new(x: Complex32, y: Complex32, z: Complex32) -> Self {
+        Self { x, y, z }
+    }
+
     /// Complex cross product
     pub fn cross(self, rhs: Self) -> Self {
         Self {
@@ -886,6 +890,24 @@ impl GpuDynamicIndex<Axis> for ComplexVec3 {
             Axis::X => self.x = val,
             Axis::Y => self.y = val,
             Axis::Z => self.z = val,
+        }
+    }
+}
+
+/// Utility struct for quickly converting [`UVec3`] into a `usize` 3D vector. Only available to shader
+/// crate for safety.
+pub(crate) struct UsizeVect3 {
+    pub x: usize,
+    pub y: usize,
+    pub z: usize,
+}
+
+impl From<UVec3> for UsizeVect3 {
+    fn from(value: UVec3) -> Self {
+        Self {
+            x: value.x as usize,
+            y: value.y as usize,
+            z: value.z as usize,
         }
     }
 }
