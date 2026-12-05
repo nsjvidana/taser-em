@@ -2,7 +2,8 @@ cfg_cpu! {
     use khal::ShaderArgsType;
 }
 
-use crate::dft::GpuDftRegion;
+use bitflags::Flags;
+use crate::dft::{DftFields, GpuDftRegion, GpuDftRegionType};
 use crate::fdtd::GridParameters;
 use crate::math::ComplexVec3;
 use crate::math::*;
@@ -148,38 +149,36 @@ pub fn gpu_power_flux_dft(
     #[spirv(workgroup)] wg_s: &mut [
         Complex32; (FLUX_DFT_WG_SIZE.x * FLUX_DFT_WG_SIZE.y * FLUX_DFT_WG_SIZE.z) as usize
     ],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] h_dfts: &[ComplexVec3],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] en_dfts: &[ComplexVec3],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] dft_regions: &[GpuDftRegion],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] grid: &GridParameters,
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] dft_regions: &[GpuDftRegion],
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] dfts: &[ComplexVec3],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] flux_sensors: &[GpuPowerFluxDftSensor],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] sensor_power: &mut [Complex32], // one elem for each gpu sensor
+    #[spirv(storage_buffer, descriptor_set = 0, binding = 4)] sensor_power: &mut [Complex32], // one elem for each GpuPowerFluxDftSensor
     #[spirv(storage_buffer, descriptor_set = 0, binding = 5)] wg_summations: &mut [Complex32], // flat 3d array, element for every workgroup
 ) {
     let sensor_idx = id.z as usize;
     let sensor = flux_sensors.read(sensor_idx);
     let region = dft_regions.read(sensor.gpu_dft_region_idx as usize);
 
+    #[cfg(not(target_arch_is_gpu))] {
+        debug_assert!(region.region_type == GpuDftRegionType::Box);
+        debug_assert!(region.dft_fields.contains(DftFields::SN));
+    }
+
     let mut local_cell_idx3 = UVec3::ZERO; // local to the flux plane
     local_cell_idx3.dyn_insert(sensor.s_axis1, id.x);
     #[cfg(feature = "dim3")]
     local_cell_idx3.dyn_insert(sensor.s_axis2, id.y);
 
-    let within_bounds = local_cell_idx3.cmplt(region.n_cells3).all();
-    let enable = within_bounds as usize;
+    let enable = local_cell_idx3.cmplt(region.n_cells3).all() as usize;
 
-    let idx_dft = (region.dfts_start_idx + grid_idx3_to_flat_idx(local_cell_idx3, region.n_cells3)) as usize
+    // Power flux calculation for this cell
+    let sn_dft_idx = (region.sn_dfts_start + grid_idx3_to_flat_idx(local_cell_idx3, region.n_cells3)) as usize
         * enable;
-
-    // Power calculation for this cell
-    let en_self = en_dfts.read(idx_dft);
-    let en_m = en_spatial_avg_cmplx::<true>(en_dfts, en_self, idx_dft, region.flat_idx_incrs, region.cell_count as _);
-    let h_self = h_dfts.read(idx_dft);
-    let h_m = h_spatial_avg_cmplx::<true>(h_dfts, h_self, idx_dft, region.flat_idx_incrs, region.cell_count as _);
-    let ds = en_m.cross(h_m.conj()) * 0.5;
-    let ds_dot = ds.dyn_idx(sensor.s_axis);
+    let ds_dot = dfts.read(sn_dft_idx).dyn_idx(sensor.s_axis) * enable as Real;
 
     let local_pwr_idx = grid_idx3_to_flat_idx(local_id3, FLUX_DFT_WG_SIZE) as usize;
-    wg_s.write(local_pwr_idx, ds_dot * enable as Real);
+    wg_s.write(local_pwr_idx, ds_dot);
     workgroup_memory_barrier_with_group_sync();
 
     // Sum up power at each workgroup
@@ -197,7 +196,8 @@ pub fn gpu_power_flux_dft(
     for plane_wg_idx in wg_flat_idx..(wg_flat_idx + (n_workgroups.x * n_workgroups.y) as usize) {
         power_integral += wg_summations.read(plane_wg_idx);
     }
-    sensor_power.write(sensor_idx, power_integral * sensor.direction as i32 as Real);
+    let da = grid.d.dyn_idx(sensor.s_axis1) * grid.d.dyn_idx(sensor.s_axis2);
+    sensor_power.write(sensor_idx, power_integral * sensor.direction as i32 as Real * da);
 }
 
 cfg_cpu! {
