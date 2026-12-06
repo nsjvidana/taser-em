@@ -11,16 +11,14 @@ use taser_em_shaders::math::*;
 #[derive(Clone, Debug)]
 pub struct DftRegion {
     pub frequencies: Vec<Real>,
-    /// Minimum point of region bounding box in world coordinates
-    pub bb_min: Vect,
-    /// Maximum point of region bounding box in world coordinates
-    pub bb_max: Vect,
+    /// The grid cells this DFT region will run a DFT on.
+    pub cells: GridCells,
     pub fields: DftFields,
 }
 
 impl DftRegion {
-    pub fn new(frequencies: Vec<Real>, bb_min: Vect, bb_max: Vect, fields: DftFields) -> DftRegion {
-        Self { frequencies, bb_min, bb_max, fields }
+    pub fn new(frequencies: Vec<Real>, cells: GridCells, fields: DftFields) -> DftRegion {
+        Self { frequencies, cells, fields }
     }
 }
 
@@ -47,7 +45,7 @@ impl FdtdLossyHook for DftRegionsHook {
     ) -> TaserResult<()> {
         let DftRegionStates {
             params, dft_regions: regions,
-            h_dfts, en_dfts, sn_dfts,
+            dfts, cell_flat_idxs,
             update_workgroups, ..
         } = state;
 
@@ -60,9 +58,8 @@ impl FdtdLossyHook for DftRegionsHook {
             &sim_state.h,
             &sim_state.en,
             regions,
-            h_dfts,
-            en_dfts,
-            sn_dfts
+            dfts,
+            cell_flat_idxs
         )?;
         Ok(())
     }
@@ -150,123 +147,150 @@ impl DftRegionReadback {
 
 pub struct DftRegionStates {
     region_descs: Vec<DftRegionDescription>,
-    gpu_dft_regions: Vec<GpuDftRegion>,
     params: GpuBuffer<GpuDftRegionsParams>,
     dft_regions: GpuBuffer<GpuDftRegion>,
-    h_dfts: GpuBuffer<ComplexVec3>,
-    en_dfts: GpuBuffer<ComplexVec3>,
-    sn_dfts: GpuBuffer<ComplexVec3>,
+    dfts: GpuBuffer<ComplexVec3>,
+    cell_flat_idxs: GpuBuffer<u32>,
     update_workgroups: [u32; 3],
 }
 
 impl DftRegionStates {
     pub fn new(backend: &GpuBackend, args: StateConstructionArgs, region_objs: &[Arc<DftRegion>]) -> TaserResult<Self> {
         if region_objs.is_empty() { return Err(DftError::NoRegions.into()) }
-        let world_to_grid = Vect::from_vec3(args.grid_sizing.world_to_grid);
-        let FdtdParameters {
-            cell_size, dt, ..
-        } = &args.simulation.fdtd_parameters;
-        let n_cells = args.grid_sizing.n_cells;
-        let grid_extents = cell_size * n_cells.as_vect();
 
+        let dt = args.simulation.fdtd_parameters.dt;
+        let grid_sizing = &args.grid_sizing;
+        let cell_idx_last = grid_sizing.n_cells - 1;
+        let grid_extents_world = Aabb::new(
+            Coordinates::CellIndex(GridIndex::ZERO).world_pos(grid_sizing).to_3d(Vec3::ZERO),
+            Coordinates::CellIndex(grid_sizing.n_cells).world_pos(grid_sizing).to_3d(Vec3::ZERO)
+        );
+
+        let mut dfts_len = 0;
+        let mut cell_flat_idxs_len = 0;
+        // creates GpuDftRegion structs for each frequency
+        let create_structs = |region: &Arc<DftRegion>, vfield_dft_count: u32, aux_dft_count: u32, uninit: GpuDftRegion| {
+            region
+                .frequencies
+                .iter()
+                .copied()
+                .map(|freq| {
+                    let h_dfts_start = dfts_len;
+                    if region.fields.contains(DftFields::H) { dfts_len += vfield_dft_count; }
+                    let en_dfts_start = dfts_len;
+                    if region.fields.contains(DftFields::EN) { dfts_len += vfield_dft_count; }
+                    let sn_dfts_start = dfts_len;
+                    if region.fields.contains(DftFields::SN) { dfts_len += vfield_dft_count; }
+                    let aux_dfts_start = dfts_len;
+                    dfts_len += aux_dft_count;
+                    GpuDftRegion {
+                        h_dfts_start,
+                        en_dfts_start,
+                        sn_dfts_start,
+                        aux_dfts_start,
+                        kernel: Complex32::from_polar(1., -core::f32::consts::TAU * freq * dt),
+                        h_finalize_kernel: Complex32::from_polar(1., -core::f32::consts::TAU * freq * 0.5 * dt),
+                        ..uninit
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        // creates GpuDftRegion structs for box-shaped regions
+        let box_region_fn = |region: &Arc<DftRegion>, start: Coordinates, end: Coordinates| {
+            let idx1 = start.cell_idx(grid_sizing);
+            let idx2 = end.cell_idx(grid_sizing);
+            let min = idx1.min(idx2);
+            let max = idx1.max(idx2);
+            if min.cmplt(GridIndex::ONE).any() || max.cmpge(cell_idx_last).any() {
+                return Err(DftError::OutOfBoundsRegion { region: region.clone(), grid_extents_world });
+            }
+
+            let r_n_cells = (max - min) + 1;
+            let r_n_cells3 = r_n_cells.n_cells_to_3d();
+            let vfield_dft_count = r_n_cells3.element_product();
+            let aux_dft_count = 2 * (r_n_cells3.y * r_n_cells3.z) +
+                (r_n_cells3.x * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.y);
+            let uninit = GpuDftRegion {
+                region_type: GpuDftRegionType::Box,
+                cell_count: r_n_cells3.element_product(),
+                n_cells3: r_n_cells3,
+                flat_idx_incrs: UVec3::from_array(Axis::ALL_AXES.map(|a| {
+                    GridIndex::ZERO.with_axis(a, 1).to_flat_idx(r_n_cells)
+                })),
+                min_cell_idx3: min.cell_idx_to_3d(),
+                ..GpuDftRegion::INVALID
+            };
+            let structs = create_structs(region, vfield_dft_count, aux_dft_count, uninit);
+            Ok((structs, None))
+        };
         let region_descs = region_objs
             .iter()
-            .scan(0, |total_dfts, region| {
-                let min = region.bb_min.min(region.bb_max) + world_to_grid;
-                let max = region.bb_min.max(region.bb_max) + world_to_grid;
-                if min.cmplt(Vect::ZERO).any() || max.cmpgt(grid_extents).any() {
-                    return Some(Err(DftError::OutOfBoundsRegion {
-                        region: region.clone(),
-                        grid_extents: Aabb::new(Vec3::ZERO, grid_extents.to_3d(Vec3::ZERO))
-                            .translated(world_to_grid.to_3d(Vec3::ZERO)),
-                    }));
-                }
-                let cell_idx_min = (min / cell_size).round().as_grid_index().cell_idx_to_3d();
-                let n_cells = ((max - min) / cell_size).round().as_grid_index();
-                let n_cells3 = n_cells.n_cells_to_3d();
-                let cell_count = n_cells.element_product();
-                if n_cells.min_element() == 0 {
-                    return Some(Err(DftError::InvalidRegionSize(region.clone())))
-                }
+            .map(|region| {
+                let (gpu_structs, cell_flat_idxs) = match &region.cells {
+                    GridCells::Region { start, end } => box_region_fn(region, *start, *end)?,
+                    GridCells::Cells(cells) => {
+                        let idxs = cells
+                            .iter()
+                            .map(|c| {
+                                let idx = c.cell_idx(grid_sizing);
+                                (idx.cmpgt(GridIndex::ZERO).all() && idx.cmplt(cell_idx_last).all())
+                                    .then_some(idx)
+                                    .ok_or_else(|| DftError::OutOfBoundsRegion {
+                                        region: region.clone(),
+                                        grid_extents_world
+                                    }.into())
+                            })
+                            .collect::<TaserResult<Vec<_>>>()?;
 
-                let dft_start_buf_offset = *total_dfts;
-                *total_dfts += cell_count as usize * region.frequencies.len();
-
-                let flat_idx_incrs = {
-                    let mut incrs = UVec3::ZERO;
-                    for axis in SpatialAxis::ALL_AXES
-                    {
-                        incrs[axis] = GridIndex::ZERO
-                            .with_axis(axis, 1)
-                            .to_flat_idx(n_cells);
-                    }
-                    incrs
+                        let vfield_dft_count = cells.len();
+                        let aux_dft_count = vfield_dft_count * GpuDftRegionType::NUM_AUX_DFTS_CELLS;
+                        let uninit = GpuDftRegion {
+                            region_type: GpuDftRegionType::Cells,
+                            dft_fields: region.fields,
+                            cell_count: cells.len() as u32,
+                            cell_flat_idxs_start: cell_flat_idxs_len,
+                            n_cells3: GridIndex::splat((cells.len() as Real).cbrt().ceil() as Index)
+                                .n_cells_to_3d(),
+                            ..GpuDftRegion::INVALID
+                        };
+                        cell_flat_idxs_len += cells.len() as u32;
+                        let structs = create_structs(region, vfield_dft_count as u32, aux_dft_count as u32, uninit);
+                        (structs, Some(idxs))
+                    },
+                    GridCells::Full => {
+                        let start = Coordinates::CellIndex(GridIndex::ONE);
+                        let end = Coordinates::CellIndex(cell_idx_last - 1);
+                        box_region_fn(region, start, end)?
+                    },
                 };
-                Some(Ok(DftRegionDescription {
-                    ptr: region.clone(),
-                    cell_idx_min,
-                    flat_idx_incrs,
-                    dft_start_buf_offset,
-                    n_cells3,
-                    cell_count,
-                }))
+                Ok(DftRegionDescription {ptr: region.clone(), gpu_structs, cell_flat_idxs })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<TaserResult<Vec<_>>>()?;
 
         let dft_regions = region_descs
             .iter()
-            .map(|desc| {
-                let frequencies = &desc.ptr.frequencies;
-                if frequencies.is_empty() { return Err(DftError::NoFrequencies.into()) }
-                let uninit_region_gpu = GpuDftRegion { fields: desc.ptr.fields, ..desc.gpu_desc_uninit() };
-                let gpu_regions = frequencies
-                    .iter()
-                    .copied()
-                    .enumerate()
-                    .map(|(i, freq)| {
-                        let dfts_start_idx = desc.freq_buf_offset(i) as u32;
-                        GpuDftRegion {
-                            freq,
-                            dfts_start_idx,
-                            kernel: Complex32::from_polar(1., -core::f32::consts::TAU * freq * dt),
-                            h_finalize_k: Complex32::from_polar(1., -core::f32::consts::TAU * freq * 0.5 * dt),
-                            ..uninit_region_gpu
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                Ok(gpu_regions)
-            })
-            .flatten_ok()
-            .collect::<TaserResult<Vec<_>>>()?;
-        let dft_count = region_descs
-            .last()
-            .map(|d| d.freq_buf_offset(d.ptr.frequencies.len()))
-            .unwrap();
-        let dfts_zeroed = vec![ComplexVec3::ZERO; dft_count];
+            .map(|desc| desc.gpu_structs.iter().copied())
+            .flatten()
+            .collect::<Vec<_>>();
+        let cell_flat_idxs = region_descs
+            .iter()
+            .map(|desc| desc.cell_flat_idxs.unwrap_or(vec![]).iter().copied())
+            .flatten()
+            .collect::<Vec<_>>();
 
-        let params = GpuDftRegionsParams::new(n_cells.n_cells_to_3d(), *dt, &dft_regions);
-        let dft_regions_buf = dft_regions.create_gpu_buffer(backend)?;
+        let (params, update_workgroups) =
+            dft_regions_update_workgroups(args.grid_sizing.n_cells, &dft_regions);
         Ok(Self {
             region_descs,
-            gpu_dft_regions: dft_regions,
             params: params.create_gpu_uniform(backend)?,
-            dft_regions: dft_regions_buf,
-            h_dfts: dfts_zeroed.create_gpu_buffer(backend)?,
-            en_dfts: dfts_zeroed.create_gpu_buffer(backend)?,
-            sn_dfts: dfts_zeroed.create_gpu_buffer(backend)?,
-            update_workgroups: dft_regions_update_workgroups(&params),
+            dft_regions: dft_regions.create_gpu_buffer(backend)?,
+            dfts: vec![ComplexVec3::ZERO; dfts_len as usize].create_gpu_buffer(backend)?,
+            cell_flat_idxs: cell_flat_idxs.create_gpu_buffer(backend)?,
+            update_workgroups,
         })
     }
 
-    pub fn h_dfts(&self) -> &GpuBuffer<ComplexVec3> { &self.h_dfts }
-
-    pub fn en_dfts(&self) -> &GpuBuffer<ComplexVec3> { &self.en_dfts }
-
     pub fn regions(&self) -> &GpuBuffer<GpuDftRegion> { &self.dft_regions }
-
-    pub(crate) fn gpu_region_descs(&self) -> &Vec<GpuDftRegion> {
-        &self.gpu_dft_regions
-    }
 
     pub fn get_region_desc(&self, region: &Arc<DftRegion>) -> Option<&DftRegionDescription> {
         self.region_descs.iter()
@@ -277,33 +301,8 @@ impl DftRegionStates {
 #[derive(Clone)]
 pub struct DftRegionDescription {
     pub ptr: Arc<DftRegion>,
-    pub cell_idx_min: UVec3,
-    pub flat_idx_incrs: UVec3,
-    pub n_cells3: UVec3,
-    pub cell_count: u32,
-    /// Index of the start of this region's DFTs
-    pub dft_start_buf_offset: usize,
-}
-
-impl DftRegionDescription {
-    pub fn freq_buf_offset(&self, freq_idx: usize) -> usize {
-        self.dft_start_buf_offset + self.cell_count as usize * freq_idx
-    }
-
-    pub fn gpu_desc_uninit(&self) -> GpuDftRegion {
-        GpuDftRegion {
-            cell_idx_min: self.cell_idx_min,
-            dfts_start_idx: u32::MAX,
-            n_cells3: self.n_cells3,
-            freq: Real::NAN,
-            flat_idx_incrs: self.flat_idx_incrs,
-            kernel: Complex32::new(Real::NAN, Real::NAN),
-            cell_count: self.cell_count,
-            h_finalize_k: Complex32::new(Real::NAN, Real::NAN),
-            fields: DftFields::empty(),
-            _padding0: Default::default(),
-        }
-    }
+    pub gpu_structs: Vec<GpuDftRegion>,
+    pub cell_flat_idxs: Option<Vec<u32>>,
 }
 
 /// Helper function for creating a list of frequencies for a DFT.
@@ -333,10 +332,12 @@ pub enum DftError {
     NoRegions,
     #[error("Couldn't find DFT region {0:?}")]
     CannotFindRegion(Arc<DftRegion>),
-    #[error("Part of DFT region is outside simulation grid. Region: {region:?}, Grid extents: {grid_extents:?}")]
+    #[error("Part of DFT region is outside simulation grid. Make sure regions don't intersect or pass boundary cells.\n\
+        Region: {region:?}, Grid extents (world-space): {grid_extents_world:?}"
+    )]
     OutOfBoundsRegion {
         region: Arc<DftRegion>,
-        grid_extents: Aabb,
+        grid_extents_world: Aabb,
     },
     #[error("DFT region has zero thickness: {0:?}")]
     InvalidRegionSize(Arc<DftRegion>),

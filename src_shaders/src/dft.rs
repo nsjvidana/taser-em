@@ -189,7 +189,7 @@ pub fn gpu_dft_regions_update(
 }
 
 #[cfg(not(target_arch_is_gpu))]
-pub fn dft_regions_update_workgroups2(
+pub fn dft_regions_update_workgroups(
     grid_n_cells: GridIndex,
     regions: &[GpuDftRegion]
 ) -> (GpuDftRegionsParams, [u32; 3]) {
@@ -271,6 +271,27 @@ pub struct GpuDftRegion {
     pub h_finalize_kernel: Complex32,
 }
 
+impl GpuDftRegion {
+    pub const INVALID: Self = Self {
+        region_type: GpuDftRegionType::Box,
+        dft_fields: DftFields::empty(),
+        cell_count: 0,
+        cell_flat_idxs_start: u32::MAX,
+        n_cells3: UVec3::ZERO,
+        _padding0: 0,
+        flat_idx_incrs: UVec3::MAX,
+        _padding1: 0,
+        min_cell_idx3: UVec3::MAX,
+        _padding2: 0,
+        h_dfts_start: u32::MAX,
+        en_dfts_start: u32::MAX,
+        sn_dfts_start: u32::MAX,
+        aux_dfts_start: u32::MAX,
+        kernel: Complex32::new(Real::NAN, Real::NAN),
+        h_finalize_kernel: Complex32::new(Real::NAN, Real::NAN),
+    };
+}
+
 /// Describes the shape of a [`GpuDftRegion`]
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[repr(u32)]
@@ -288,6 +309,7 @@ pub enum GpuDftRegionType {
 }
 
 impl GpuDftRegionType {
+    /// Number of auxiliary DFTs each cell in a region of type [`Cells`](Self::Cells) has.
     pub const NUM_AUX_DFTS_CELLS: usize = 2;
 }
 
