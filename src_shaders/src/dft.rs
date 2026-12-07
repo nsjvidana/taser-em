@@ -194,11 +194,7 @@ pub fn dft_regions_update_workgroups(
     regions: &[GpuDftRegion]
 ) -> (GpuDftRegionsParams, [u32; 3]) {
     let n_cells3 = grid_n_cells.n_cells_to_3d();
-    let flat_idx_incrs = UVec3::from_array(
-        Axis::ALL_AXES.map(|a| {
-            GridIndex::ZERO.with_axis(a, 1).to_flat_idx(grid_n_cells)
-        })
-    );
+    let flat_idx_incrs = GridIndex::flat_idx_incrs(grid_n_cells);
     let mut sub_grid_n_cells3 = regions
         .iter()
         .map(|r| r.n_cells3)

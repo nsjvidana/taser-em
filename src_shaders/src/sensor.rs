@@ -201,7 +201,7 @@ pub fn gpu_power_flux_dft(
 }
 
 cfg_cpu! {
-    pub fn flux_dft_workgroups(flux_dft_sensors: &[GpuPowerFluxDftSensor], dft_regions: &[GpuDftRegion]) -> [u32; 3] {
+    pub fn flux_dft_workgroups(flux_dft_sensors: &[GpuPowerFluxDftSensor], dft_regions: &[&GpuDftRegion]) -> [u32; 3] {
         let max_n = flux_dft_sensors.iter()
             .map(|s| dft_regions
                 .get(s.gpu_dft_region_idx as usize)

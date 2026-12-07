@@ -77,9 +77,9 @@ impl FdtdLossyHook for PowerFluxDftHook {
             self.update.call(
                 pass,
                 DispatchGrid::Grid(*flux_dft_workgroups),
-                dft_region_states.h_dfts(),
-                dft_region_states.en_dfts(),
+                &sim.grid,
                 dft_region_states.regions(),
+                dft_region_states.dfts(),
                 flux_sensors,
                 sensor_power,
                 wg_summations,
@@ -166,7 +166,6 @@ impl PowerFluxDftStates {
         let grid_sizing = &args.grid_sizing;
         let n_cells = grid_sizing.n_cells;
         let cell_size = args.simulation.fdtd_parameters.cell_size;
-        let world_to_grid = Vect::from_vec3(grid_sizing.world_to_grid);
         let grid_extents = n_cells.as_vect() * cell_size;
 
         let descriptions = sensors.iter()
@@ -184,7 +183,7 @@ impl PowerFluxDftStates {
             .map(|desc| {
                 let sensor = &*desc.ptr;
                 let (plane_min, plane_max) = {
-                    // temporarily move into grid space
+                    // move into grid space
                     let mut pos = sensor.position.grid_pos(grid_sizing);
                     // snap pos along plane normal to center of a grid cell
                     pos[sensor.axis] = ((pos[sensor.axis] / cell_size[sensor.axis]).floor() + 0.5)
@@ -194,15 +193,16 @@ impl PowerFluxDftStates {
                         .unwrap_or(Vect::splat(Real::INFINITY))
                         .abs();
                     size[sensor.axis] = cell_size[sensor.axis];
-                    let plane_min = (pos - size * 0.5).max(Vect::ZERO);
-                    let plane_max = (pos + size * 0.5).min(grid_extents);
-                    // move back into world space since dft regions takes world space inputs
-                    (plane_min - world_to_grid, plane_max - world_to_grid)
+                    let plane_min = (pos - size * 0.5).max(cell_size);
+                    let plane_max = (pos + size * 0.5).min(grid_extents - cell_size * 2.);
+                    (plane_min, plane_max)
                 };
                 Arc::new(DftRegion {
                     frequencies: sensor.frequencies.clone(),
-                    bb_min: plane_min,
-                    bb_max: plane_max,
+                    cells: GridCells::Region {
+                        start: Coordinates::Grid(plane_min),
+                        end: Coordinates::Grid(plane_max),
+                    },
                     fields: DftFields::SN,
                 })
             })
@@ -227,8 +227,13 @@ impl PowerFluxDftStates {
 
         let sensor_power = vec![Complex32::ZERO; flux_sensors.len()];
 
-        let gpu_dft_regions = dft_region_states.gpu_region_descs();
-        let flux_dft_workgroups = flux_dft_workgroups(&flux_sensors, gpu_dft_regions);
+        let gpu_dft_regions = dft_region_states
+            .all_region_data()
+            .iter()
+            .map(|d| d.gpu_structs.iter())
+            .flatten()
+            .collect::<Vec<_>>();
+        let flux_dft_workgroups = flux_dft_workgroups(&flux_sensors, &gpu_dft_regions);
         let wg_summations = vec![Complex32::ZERO; flux_dft_workgroups.iter().product::<u32>() as usize];
 
         Ok(PowerFluxDftStates {

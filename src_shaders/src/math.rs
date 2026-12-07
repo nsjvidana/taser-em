@@ -290,6 +290,7 @@ pub trait GridIndexExt: VectorValueExt {
     fn from_uvec3(uvec3: UVec3) -> GridIndex;
     fn from_flat_idx(idx: u32, n_cells: GridIndex) -> GridIndex;
     fn to_flat_idx(self, n_cells: GridIndex) -> u32;
+    fn flat_idx_incrs(n_cells: Self) -> UVec3;
 }
 
 impl GridIndexExt for GridIndex {
@@ -394,6 +395,23 @@ impl GridIndexExt for GridIndex {
         return self.y * n_cells.x + self.x;
         #[cfg(feature = "dim3")]
         grid_idx3_to_flat_idx(self, n_cells)
+    }
+
+    /// Creates a 3D vector where adding / subtracting its components from a cell's flat index
+    /// gives an index that points to a corresponding cell in the grid.
+    ///
+    /// # Example
+    /// ```rust
+    /// use taser_em_shaders2d::math::GridIndex;
+    /// let n_cells = GridIndex::splat(3);
+    /// let flat_idx_incrs = GridIndex::flat_idx_incrs(n_cells);
+    /// let cell_idx_1 = GridIndex::new(0, 1);
+    /// let y_neighbor_idx = cell_idx_1 + flat_idx_incrs.y; // points to the cell next to the cell in the y axis
+    /// ```
+    fn flat_idx_incrs(n_cells: Self) -> UVec3 {
+        GridIndex::from_index_array(SpatialAxis::ALL_SPATIAL.map(|s_a| {
+            GridIndex::ZERO.with_axis(s_a, 1).to_flat_idx(n_cells)
+        })).to_3d(UVec3::ZERO)
     }
 }
 

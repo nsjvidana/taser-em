@@ -200,9 +200,7 @@ impl DftRegionStates {
                 region_type: GpuDftRegionType::Box,
                 cell_count: r_n_cells3.element_product(),
                 n_cells3: r_n_cells3,
-                flat_idx_incrs: UVec3::from_array(Axis::ALL_AXES.map(|a| {
-                    GridIndex::ZERO.with_axis(a, 1).to_flat_idx(r_n_cells)
-                })),
+                flat_idx_incrs: GridIndex::flat_idx_incrs(r_n_cells),
                 min_cell_idx3: min.cell_idx_to_3d(),
                 ..GpuDftRegion::INVALID
             };
@@ -252,7 +250,7 @@ impl DftRegionStates {
                         (create_structs(region, vfield_dft_count, aux_dft_count, uninit), None)
                     },
                 };
-                Ok(DftRegionGpuData {ptr: region.clone(), gpu_structs, cell_flat_idxs })
+                Ok(DftRegionGpuData { ptr: region.clone(), gpu_structs, cell_flat_idxs })
             })
             .collect::<TaserResult<Vec<_>>>()?;
 
@@ -281,6 +279,8 @@ impl DftRegionStates {
     }
 
     pub fn regions(&self) -> &GpuBuffer<GpuDftRegion> { &self.dft_regions }
+    pub fn dfts(&self) -> &GpuBuffer<ComplexVec3> { &self.dfts }
+    pub fn all_region_data(&self) -> &[DftRegionGpuData] { &self.region_data }
 
     pub fn get_region_desc(&self, region: &Arc<DftRegion>) -> TaserResult<DftRegionDescription> {
         self.region_data.iter()
@@ -295,8 +295,13 @@ impl DftRegionStates {
 #[derive(Clone)]
 pub struct DftRegionGpuData {
     pub ptr: Arc<DftRegion>,
-    pub gpu_structs: Vec<GpuDftRegion>,
-    pub cell_flat_idxs: Option<Vec<u32>>,
+    pub(crate) gpu_structs: Vec<GpuDftRegion>,
+    pub(crate) cell_flat_idxs: Option<Vec<u32>>,
+}
+
+impl DftRegionGpuData {
+    pub fn gpu_structs(&self) -> &[GpuDftRegion] { &self.gpu_structs }
+    pub fn cell_flat_idxs(&self) -> Option<&[u32]> { self.cell_flat_idxs.as_ref().map(Vec::as_slice) }
 }
 
 #[derive(Copy, Clone, Debug)]
