@@ -37,7 +37,7 @@ use num_complex::Complex32;
 #[cfg_attr(feature = "dim3", spirv(compute(threads(4, 4, 4))))]
 pub fn gpu_dft_regions_update(
     #[spirv(global_invocation_id)] id: UVec3,
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] params: &GpuDftRegionsParams,
+    #[spirv(uniform, descriptor_set = 0, binding = 0)] params: &GpuDftRegionsParams,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] time_step: &u32,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] h: &[Vec4],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] en: &[Vec4],
@@ -104,7 +104,7 @@ pub fn gpu_dft_regions_update(
             let n_cells3 = UsizeVect3::from(region.n_cells3);
 
             // Notes:
-            // There are `2 * (n_cells3.y * n_cells3.z) + (n_cells3.x * n_cells3.z) + (n_cells3.x * n_cells3.y)`
+            // There are `2 * ((n_cells3.y * n_cells3.z) + (n_cells3.x * n_cells3.z) + (n_cells3.x * n_cells3.y))`
             //   aux dfts in total for Box regions.
 
             let mut aux_idx =

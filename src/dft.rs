@@ -194,10 +194,11 @@ impl DftRegionStates {
             let r_n_cells = (max - min) + 1;
             let r_n_cells3 = r_n_cells.n_cells_to_3d();
             let vfield_dft_count = r_n_cells3.element_product();
-            let aux_dft_count = 2 * (r_n_cells3.y * r_n_cells3.z) +
-                (r_n_cells3.x * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.y);
+            let aux_dft_count = 2 *
+                ((r_n_cells3.y * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.y));
             let uninit = GpuDftRegion {
                 region_type: GpuDftRegionType::Box,
+                dft_fields: region.fields,
                 cell_count: r_n_cells3.element_product(),
                 n_cells3: r_n_cells3,
                 flat_idx_incrs: GridIndex::flat_idx_incrs(r_n_cells),

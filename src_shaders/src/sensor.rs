@@ -149,7 +149,7 @@ pub fn gpu_power_flux_dft(
     #[spirv(workgroup)] wg_s: &mut [
         Complex32; (FLUX_DFT_WG_SIZE.x * FLUX_DFT_WG_SIZE.y * FLUX_DFT_WG_SIZE.z) as usize
     ],
-    #[spirv(storage_buffer, descriptor_set = 0, binding = 0)] grid: &GridParameters,
+    #[spirv(uniform, descriptor_set = 0, binding = 0)] grid: &GridParameters,
     #[spirv(storage_buffer, descriptor_set = 0, binding = 1)] dft_regions: &[GpuDftRegion],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 2)] dfts: &[ComplexVec3],
     #[spirv(storage_buffer, descriptor_set = 0, binding = 3)] flux_sensors: &[GpuPowerFluxDftSensor],
