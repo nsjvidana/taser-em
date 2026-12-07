@@ -185,7 +185,7 @@ impl FdtdLossySimulation {
             .add_half_extents(Vec3::splat(Real::EPSILON))
     }
 
-    /// Computes the `(min, max)` of the problem space in world coordinates.
+    /// Computes the `(min, max)` coordinates of the problem space. Can be expensive.
     ///
     /// The problem space is a rectangular region of the grid including all space except for PMLs and
     /// boundary cells.
@@ -195,27 +195,24 @@ impl FdtdLossySimulation {
     ///
     /// # Performance
     /// This function uses [`compute_grid_sizing`](Self::compute_grid_sizing) internally, which can be slow.
-    pub fn problem_space_world(&self, stability: &FdtdStability) -> (Vect, Vect) {
-        let GridSizing { cell_size, n_cells, world_to_grid } = self.compute_grid_sizing(stability);
-        let (min, max) = self.problem_space_from_n_cells(n_cells);
-        let grid_to_world = -Vect::from_vec3(world_to_grid);
-        (
-            min.as_vect() * cell_size + grid_to_world,
-            (max.as_vect() + 0.5) * cell_size + grid_to_world,
-        )
+    /// use [`problem_space_from_grid_sizing`](Self::problem_space_from_grid_sizing) if you already
+    /// computed the grid sizing and want to speed things up.
+    pub fn compute_problem_space(&self, stability: &FdtdStability) -> (Coordinates, Coordinates) {
+        let grid_sizing = self.compute_grid_sizing(stability);
+        self.problem_space_from_grid_sizing(&grid_sizing)
     }
 
     /// Computes the `(min, max)` grid indices of the problem space.
-    pub fn problem_space_from_n_cells(&self, n_cells: GridIndex) -> (GridIndex, GridIndex) {
+    pub fn problem_space_from_grid_sizing(&self, grid_sizing: &GridSizing) -> (Coordinates, Coordinates) {
         let mut problem_space_min = GridIndex::ONE;
         self.pml_parameters.widths
             .iter_spatial_axes()
             .for_each(|(s_axis, w)| problem_space_min[s_axis] += w.lo);
-        let mut problem_space_max = n_cells - 2;
+        let mut problem_space_max = grid_sizing.n_cells - 2;
         self.pml_parameters.widths
             .iter_spatial_axes()
             .for_each(|(s_axis, w)| problem_space_max[s_axis] -= w.hi);
-        (problem_space_min, problem_space_max)
+        (Coordinates::CellIndex(problem_space_min), Coordinates::CellIndex(problem_space_max))
     }
 
     /// Makes a clone of this simulation where only sources exist. Typically used with DFTs for normalizing
@@ -310,7 +307,10 @@ impl FdtdLossySimulation {
 
         let cell_count = n_cells.element_product();
 
-        let (problem_space_min, problem_space_max) = sim.problem_space_from_n_cells(n_cells);
+        let (problem_space_min, problem_space_max) = {
+            let (min, max) = sim.problem_space_from_grid_sizing(&grid_sizing);
+            (min.cell_idx(&grid_sizing), max.cell_idx(&grid_sizing))
+        };
 
         let flat_idx_incrs = {
             let mut incrs = UVec3::ZERO;

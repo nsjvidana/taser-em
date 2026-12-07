@@ -1,7 +1,7 @@
 use rustfft::FftPlanner;
 use std::sync::Arc;
 use taser_em2d::prelude::*;
-use taser_em2d::re_exports::ndarray::{Array, IxDyn};
+use taser_em2d::re_exports::ndarray::{Array3, Ix3};
 use taser_em2d::shaders::dft::DftFields;
 use taser_em_testbed2d::plot::*;
 use taser_em_testbed2d::re_exports::anyhow;
@@ -19,7 +19,7 @@ use taser_em_testbed2d::*;
 /// was only off by ~1%.
 pub async fn binary_grating() -> anyhow::Result<()> {
     let freq = 10e9; // 10 GHz
-    let sim_speed = 5;
+    let sim_speed = 10;
     let cpw = 30;
     let pml_width = 20;
     let wavelen_0 = C_0 / freq;
@@ -72,7 +72,11 @@ pub async fn binary_grating() -> anyhow::Result<()> {
         .fill_region(Vect::X * core_width1, Vect::new(core_width1 + core_width2, groove_depth), core_mat2)
         .fill_region(Vect::ZERO, Vect::new(period, -(wavelen_0 + pml_width as Real * cell_size.y)), substrate_mat);
 
-    let (problem_min, problem_max) = simulation.problem_space_world(&stability);
+    let grid_sizing = simulation.compute_grid_sizing(&stability);
+    let (problem_min, problem_max) = {
+        let (min, max) = simulation.problem_space_from_grid_sizing(&grid_sizing);
+        (min.cell_idx(&grid_sizing), max.cell_idx(&grid_sizing))
+    };
 
     // Plane wave source
     let src_data_pts = Source::gaussian_max_f(freq, 1., dt);
@@ -89,24 +93,35 @@ pub async fn binary_grating() -> anyhow::Result<()> {
 
     // Reflectance and transmittance planes
     let frequencies = vec![freq];
-    let sim_bb = simulation.compute_bounding_box();
     let refl_plane = {
-        let start = Vect::from_vec3(sim_bb.mins)
-            .with_y(problem_max.y - cell_size.y); // 1 cell between PML and reflectance plane
-        let mut end = start + Vect::new(sim_bb.extents().x, cell_size.y);
-        if (((end.x - start.x) / cell_size.x) as Index).is_multiple_of(2) { // ensure symmetrical diffraction modes
-            end.x -= cell_size.x;
+        // 1 cell between PML and reflectance plane
+        let start = problem_min.with_y(problem_max.y - 1);
+        let mut end = start.with_x(problem_max.x);
+        // ensure symmetrical diffraction modes
+        if (end.x.abs_diff(start.x) + 1).is_multiple_of(2) {
+            end.x -= 1;
         }
-        Arc::new(DftRegion::new(frequencies.clone(), start, end, DftFields::SN))
+
+        let cells = GridCells::Region {
+            start: Coordinates::CellIndex(start),
+            end: Coordinates::CellIndex(end),
+        };
+        Arc::new(DftRegion::new(frequencies.clone(), cells, DftFields::SN))
     };
     let trans_plane = {
-        let start = Vect::from_vec3(sim_bb.mins)
-            .with_y(problem_min.y + cell_size.y); // 1 cell between PML and transmittance plane
-        let mut end = start + Vect::new(sim_bb.extents().x, cell_size.y);
-        if (((end.x - start.x) / cell_size.x) as Index).is_multiple_of(2) { // ensure symmetrical diffraction modes
-            end.x -= cell_size.x;
+        // 1 cell between PML and transmittance plane
+        let start = problem_min + GridIndex::Y;
+        let mut end = start.with_x(problem_max.x);
+        // ensure symmetrical diffraction modes
+        if (end.x.abs_diff(start.x) + 1).is_multiple_of(2) {
+            end.x -= 1;
         }
-        Arc::new(DftRegion::new(frequencies.clone(), start, end, DftFields::SN))
+
+        let cells = GridCells::Region {
+            start: Coordinates::CellIndex(start),
+            end: Coordinates::CellIndex(end),
+        };
+        Arc::new(DftRegion::new(frequencies.clone(), cells, DftFields::SN))
     };
     let all_regions = &[trans_plane.clone(), refl_plane.clone()];
 
@@ -144,12 +159,13 @@ pub async fn binary_grating() -> anyhow::Result<()> {
      */
     // Diffraction modes
     let modes = {
-        let desc = dft_regions_read.get_region_desc(&trans_plane)?;
-        let n = desc.n_cells3.x as i32;
+        let DftRegionDescription::Box { n_cells3, .. } =
+            state.hooks_states.get_region_desc(&trans_plane)? else { unreachable!() };
+        let n = n_cells3.x as i32;
         assert_ne!(n % 2, 0, "DFT region must have odd number of cells for symmetrical diffraction modes");
         ((-n/2)..=(n/2)).map(|m| m as Real).collect::<Vec<_>>()
     };
-    let modes = Array::from_shape_vec(IxDyn(&[modes.len(), 1, 1]), modes)?;
+    let modes = Array3::from_shape_vec(Ix3(1, 1, modes.len()), modes)?;
 
     // Plots
     let to_percents = Some(100.);
@@ -207,9 +223,15 @@ pub async fn binary_grating() -> anyhow::Result<()> {
                 let k_y_trans = ((k_0 * n_trans).powi(2) - k_x.pow2())
                     .mapv(|v| Complex32::from(v).sqrt());
 
-                let src_en = dft_regions_read_src.get_en(&trans_plane, freq_idx)?.map(|v| v.z);
-                let en_refl = dft_regions_read.get_en(&refl_plane, freq_idx)?.map(|v| v.z);
-                let en_trans = dft_regions_read.get_en(&trans_plane, freq_idx)?.map(|v| v.z);
+                let src_en = dft_regions_read_src
+                    .get_en(&trans_plane, freq_idx, &state.hooks_states)?
+                    .map(|v| v.z);
+                let en_refl = dft_regions_read
+                    .get_en(&refl_plane, freq_idx, &state.hooks_states)?
+                    .map(|v| v.z);
+                let en_trans = dft_regions_read
+                    .get_en(&trans_plane, freq_idx, &state.hooks_states)?
+                    .map(|v| v.z);
 
                 // Reflectance
                 let mut refl = en_refl / &src_en;
