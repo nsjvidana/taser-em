@@ -715,8 +715,8 @@ pub struct GridSizing {
 }
 
 impl GridSizing {
-    pub fn out_of_simulation(&self, cell_idx: GridIndex) -> bool {
-        cell_idx.cmplt(GridIndex::ONE).any() || cell_idx.cmpge(self.n_cells - 1).any()
+    pub fn is_inside_simulation(&self, cell_idx: GridIndex) -> bool {
+        cell_idx.cmpgt(GridIndex::ZERO).all() && cell_idx.cmplt(self.n_cells - 1).all()
     }
 }
 
@@ -838,7 +838,7 @@ impl GridCells {
         Self::Ellipsoid { center, radii }
     }
 
-    pub fn compute_cell_idxs(self, sizing: &GridSizing) -> TaserResult<Vec<Coordinates>> {
+    pub fn compute_cell_idxs(&self, sizing: &GridSizing) -> TaserResult<Vec<Coordinates>> {
         // TODO: enable ndarray rayon feature
         match self {
             Self::Full => {
@@ -863,7 +863,7 @@ impl GridCells {
                         .collect::<Vec<_>>()
                 )
             }
-            Self::Ellipsoid { center, radii } => {
+            &Self::Ellipsoid { center, radii } => {
                 let r_offset = radii.cells(sizing).as_vect() + 0.5;
                 let r_sq_inv = (r_offset * r_offset).recip();
                 let centerf = center.cell_idx(sizing).as_vect();
@@ -896,18 +896,13 @@ impl GridCells {
                             .any(|b| b);
                         (is_inside && has_neighbor_outside)
                             .then(|| {
-                                (!sizing.out_of_simulation(cell_idx))
-                                    .ok_or(GridError::OutOfGrid {
-                                        cell_idx,
-                                        grid_cells: Self::Ellipsoid { center, radii },
-                                        n_cells: sizing.n_cells,
-                                    }.into())
+                                GridError::inside_simulation_check(cell_idx, self, sizing)
                                     .map(|_| Coordinates::from(cell_idx))
                             })
                     })
                     .collect::<TaserResult<Vec<_>>>()
             }
-            Self::Cells(cells) => Ok(cells),
+            Self::Cells(cells) => Ok(cells.clone()),
         }
     }
 
@@ -1009,5 +1004,20 @@ pub enum GridError {
         cell_idx: GridIndex,
         grid_cells: GridCells,
         n_cells: GridIndex
+    }
+}
+
+impl GridError {
+    /// Checks if `cell_idx` from `cells` is inside the simulation. Returns `Ok(())` if it is inside,
+    /// `Err(GridError)` otherwise.
+    pub(crate) fn inside_simulation_check(cell_idx: GridIndex, cells: &GridCells, grid_sizing: &GridSizing) -> TaserResult<()> {
+        grid_sizing.is_inside_simulation(cell_idx)
+            .ok_or_else(|| {
+                GridError::OutOfGrid {
+                    cell_idx,
+                    grid_cells: cells.clone(),
+                    n_cells: grid_sizing.n_cells,
+                }.into()
+            })
     }
 }

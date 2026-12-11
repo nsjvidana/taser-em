@@ -108,6 +108,19 @@ impl DftRegionReadback {
     readback_get!(get_en, DftFields::EN, "En", en_dfts_start);
     readback_get!(get_sn, DftFields::SN, "Sn", sn_dfts_start);
 
+    // r is radius
+    // theta - angle from +z towards +xy plane quadrant (0 to pi)
+    // phi - azimuthal angle from +x on x-y plane (0 to 2pi)
+    pub fn try_get_spherical(
+        state: &DftRegionStates,
+        region: &Arc<DftRegion>,
+        r: Real,
+        theta: Real,
+        phi: Real
+    ) -> TaserResult<ComplexVec3> {
+        todo!("either implement this, or make structs for each kind of region that have special readback fns")
+    }
+
     pub fn sync(&mut self, backend: &GpuBackend, state: &DftRegionStates) -> TaserResult<()> {
         self.read_back(backend)?;
         self.request_copy(backend, state)
@@ -181,77 +194,63 @@ impl DftRegionStates {
                 })
                 .collect::<Vec<_>>()
         };
-        // creates GpuDftRegion structs for box-shaped regions
-        let box_region_fn = |region: &Arc<DftRegion>, start: Coordinates, end: Coordinates| {
-            let idx1 = start.cell_idx(grid_sizing);
-            let idx2 = end.cell_idx(grid_sizing);
-            let min = idx1.min(idx2);
-            let max = idx1.max(idx2);
-            if min.cmplt(GridIndex::ONE).any() || max.cmpge(cell_idx_last).any() {
-                return Err(DftError::OutOfBoundsRegion { region: region.clone(), grid_extents_world });
-            }
-
-            let r_n_cells = (max - min) + 1;
-            let r_n_cells3 = r_n_cells.n_cells_to_3d();
-            let vfield_dft_count = r_n_cells3.element_product();
-            let aux_dft_count = 2 *
-                ((r_n_cells3.y * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.z) + (r_n_cells3.x * r_n_cells3.y));
+        let mut cells_fn = |region: &Arc<DftRegion>, cell_idxs: &Vec<Coordinates>| -> TaserResult<_> {
+            let idxs = cell_idxs
+                .iter()
+                .map(|c| {
+                    let idx = c.cell_idx(grid_sizing);
+                    GridError::inside_simulation_check(idx, &region.cells, grid_sizing)
+                        .map(|_| idx.to_flat_idx(grid_sizing.n_cells))
+                })
+                .collect::<TaserResult<Vec<_>>>()?;
+            let vfield_dft_count = cell_idxs.len() as Index;
+            let aux_dft_count = vfield_dft_count * GpuDftRegionType::NUM_AUX_DFTS_CELLS as Index;
             let uninit = GpuDftRegion {
-                region_type: GpuDftRegionType::Box,
+                region_type: GpuDftRegionType::Cells,
                 dft_fields: region.fields,
-                cell_count: r_n_cells3.element_product(),
-                n_cells3: r_n_cells3,
-                flat_idx_incrs: GridIndex::flat_idx_incrs(r_n_cells),
-                min_cell_idx3: min.cell_idx_to_3d(),
+                cell_count: cell_idxs.len() as u32,
+                cell_flat_idxs_start: cell_flat_idxs_len,
+                n_cells3: GridIndex::splat((cell_idxs.len() as Real).cbrt().ceil() as Index)
+                    .n_cells_to_3d(),
                 ..GpuDftRegion::INVALID
             };
-            Ok((vfield_dft_count, aux_dft_count, uninit))
+            cell_flat_idxs_len += cell_idxs.len() as u32;
+            Ok((vfield_dft_count, aux_dft_count, uninit, Some(idxs)))
         };
         let region_data = region_objs
             .iter()
             .map(|region| {
-                let (gpu_structs, cell_flat_idxs) = match &region.cells {
-                    GridCells::Region { start, end } => {
-                        let (vfield_dft_count, aux_dft_count, uninit) = box_region_fn(region, *start, *end)?;
-                        (create_structs(region, vfield_dft_count, aux_dft_count, uninit), None)
-                    },
-                    GridCells::Cells(cells) => {
-                        let idxs = cells
-                            .iter()
-                            .map(|c| {
-                                let idx = c.cell_idx(grid_sizing);
-                                (idx.cmpgt(GridIndex::ZERO).all() && idx.cmplt(cell_idx_last).all())
-                                    .then(|| idx.to_flat_idx(grid_sizing.n_cells))
-                                    .ok_or_else(|| DftError::OutOfBoundsRegion {
-                                        region: region.clone(),
-                                        grid_extents_world
-                                    }.into())
-                            })
-                            .collect::<TaserResult<Vec<_>>>()?;
-
-                        let vfield_dft_count = cells.len() as u32;
-                        let aux_dft_count = vfield_dft_count * GpuDftRegionType::NUM_AUX_DFTS_CELLS as u32;
-                        let uninit = GpuDftRegion {
-                            region_type: GpuDftRegionType::Cells,
+                let desc = DftRegionDescription::new(region, grid_sizing)?;
+                let (gpu_structs, cell_flat_idxs) = match &desc {
+                    &DftRegionDescription::Box { n_cells3, min_cell_idx3, fields, cell_count } => {
+                        let vfield_dft_count = n_cells3.element_product();
+                        let aux_dft_count = 2 *
+                            ((n_cells3.y * n_cells3.z) + (n_cells3.x * n_cells3.z) + (n_cells3.x * n_cells3.y));
+                        let uninit_struct = GpuDftRegion {
+                            region_type: GpuDftRegionType::Box,
                             dft_fields: region.fields,
-                            cell_count: cells.len() as u32,
-                            cell_flat_idxs_start: cell_flat_idxs_len,
-                            n_cells3: GridIndex::splat((cells.len() as Real).cbrt().ceil() as Index)
-                                .n_cells_to_3d(),
+                            cell_count: n_cells3.element_product(),
+                            n_cells3,
+                            flat_idx_incrs: GridIndex::flat_idx_incrs(GridIndex::from_uvec3(n_cells3)),
+                            min_cell_idx3,
                             ..GpuDftRegion::INVALID
                         };
-                        cell_flat_idxs_len += cells.len() as u32;
-                        let structs = create_structs(region, vfield_dft_count, aux_dft_count, uninit);
-                        (structs, Some(idxs))
+                        (create_structs(region, vfield_dft_count, aux_dft_count, uninit_struct), None)
+                    }
+                    DftRegionDescription::Ellipsoid { cell_idxs, .. } => {
+                        // same as Cells when in GPU
+                        let (vfield_dft_count, aux_dft_count, uninit, idxs) =
+                            cells_fn(region, cell_idxs)?;
+                        (create_structs(region, vfield_dft_count, aux_dft_count, uninit), idxs)
                     },
-                    GridCells::Full => {
-                        let start = Coordinates::CellIndex(GridIndex::ONE);
-                        let end = Coordinates::CellIndex(cell_idx_last - 1);
-                        let (vfield_dft_count, aux_dft_count, uninit) = box_region_fn(region, start, end)?;
-                        (create_structs(region, vfield_dft_count, aux_dft_count, uninit), None)
-                    },
+                    DftRegionDescription::Cells { .. } => {
+                        let GridCells::Cells(cell_idxs) = &region.cells else { unreachable!() };
+                        let (vfield_dft_count, aux_dft_count, uninit, idxs) =
+                            cells_fn(region, cell_idxs)?;
+                        (create_structs(region, vfield_dft_count, aux_dft_count, uninit), idxs)
+                    }
                 };
-                Ok(DftRegionGpuData { ptr: region.clone(), gpu_structs, cell_flat_idxs })
+                Ok(DftRegionGpuData { ptr: region.clone(), desc, gpu_structs, cell_flat_idxs })
             })
             .collect::<TaserResult<Vec<_>>>()?;
 
@@ -283,12 +282,9 @@ impl DftRegionStates {
     pub fn dfts(&self) -> &GpuBuffer<ComplexVec3> { &self.dfts }
     pub fn all_region_data(&self) -> &[DftRegionGpuData] { &self.region_data }
 
-    pub fn get_region_desc(&self, region: &Arc<DftRegion>) -> TaserResult<DftRegionDescription> {
+    pub fn get_region_desc(&self, region: &Arc<DftRegion>) -> TaserResult<&DftRegionDescription> {
         self.region_data.iter()
-            .find_map(|v|
-                Arc::ptr_eq(&v.ptr, region)
-                    .then(|| DftRegionDescription::from(v))
-            )
+            .find_map(|v| Arc::ptr_eq(&v.ptr, region).then_some(&v.desc))
             .ok_or_else(|| DftError::CannotFindRegion(region.clone()).into())
     }
 }
@@ -296,6 +292,7 @@ impl DftRegionStates {
 #[derive(Clone)]
 pub struct DftRegionGpuData {
     pub ptr: Arc<DftRegion>,
+    pub desc: DftRegionDescription,
     pub(crate) gpu_structs: Vec<GpuDftRegion>,
     pub(crate) cell_flat_idxs: Option<Vec<u32>>,
 }
@@ -305,35 +302,52 @@ impl DftRegionGpuData {
     pub fn cell_flat_idxs(&self) -> Option<&[u32]> { self.cell_flat_idxs.as_ref().map(Vec::as_slice) }
 }
 
-#[derive(Copy, Clone, Debug)]
-pub enum DftRegionDescription<'a> {
+#[derive(Clone, Debug)]
+pub enum DftRegionDescription {
     Box {
         n_cells3: UVec3,
         min_cell_idx3: UVec3,
         fields: DftFields,
         cell_count: usize,
     },
+    Ellipsoid {
+        center: GridIndex,
+        radii: GridIndex,
+        cell_idxs: Vec<Coordinates>,
+    },
     Cells {
-        cells: &'a [Coordinates],
         fields: DftFields,
     }
 }
 
-impl<'a> From<&'a DftRegionGpuData> for DftRegionDescription<'a> {
-    fn from(data: &'a DftRegionGpuData) -> Self {
-        let gpu_data = data.gpu_structs[0];
-        let fields = gpu_data.dft_fields;
-        match &data.ptr.cells {
-            GridCells::Full | GridCells::Region { .. } => {
-                Self::Box {
-                    n_cells3: gpu_data.n_cells3,
-                    min_cell_idx3: gpu_data.min_cell_idx3,
-                    fields,
-                    cell_count: gpu_data.cell_count as _,
+impl DftRegionDescription {
+    pub fn new(region: &Arc<DftRegion>, grid_sizing: &GridSizing) -> TaserResult<Self> {
+        let box_region = || -> TaserResult<_> {
+            let (min, max) = region.cells.bounding_box(grid_sizing);
+            GridError::inside_simulation_check(min, &region.cells, grid_sizing)?;
+            GridError::inside_simulation_check(max, &region.cells, grid_sizing)?;
+            let r_n_cells = (max - min) + 1;
+            let r_n_cells3 = r_n_cells.n_cells_to_3d();
+            Ok(Self::Box {
+                n_cells3: r_n_cells3,
+                min_cell_idx3: min.cell_idx_to_3d(),
+                fields: region.fields,
+                cell_count: r_n_cells.element_product() as _,
+            })
+        };
+
+        let selff = match &region.cells {
+            GridCells::Full | GridCells::Region { .. } => box_region()?,
+            GridCells::Ellipsoid { center, radii } => {
+                Self::Ellipsoid {
+                    center: center.cell_idx(grid_sizing),
+                    radii: radii.cells(grid_sizing),
+                    cell_idxs: region.cells.compute_cell_idxs(grid_sizing)?,
                 }
             }
-            GridCells::Cells(cells) => Self::Cells { cells, fields },
-        }
+            GridCells::Cells(..) => Self::Cells { fields: region.fields },
+        };
+        Ok(selff)
     }
 }
 
