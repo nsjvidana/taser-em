@@ -10,7 +10,7 @@ use crate::util::grid_cells_iter;
 use crate::{into_par_iter, par_iter_mut};
 use derive_more::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};
 use glamx::{Pose3, Vec3};
-use ndarray::{Ix2, indices};
+use ndarray::{Ix2, Ix3, indices};
 use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::partitioning::{Bvh, BvhBuildStrategy};
 use parry3d::shape::SharedShape;
@@ -714,6 +714,12 @@ pub struct GridSizing {
     pub world_to_grid: Vec3,
 }
 
+impl GridSizing {
+    pub fn out_of_simulation(&self, cell_idx: GridIndex) -> bool {
+        cell_idx.cmplt(GridIndex::ONE).any() || cell_idx.cmpge(self.n_cells - 1).any()
+    }
+}
+
 /// Coordinates in world-space, grid-space, or grid indices
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Coordinates {
@@ -757,6 +763,45 @@ impl Coordinates {
     }
 }
 
+impl From<GridIndex> for Coordinates {
+    /// Creates a [`CellIndex`](Self::CellIndex) from `idx`
+    fn from(idx: GridIndex) -> Self { Self::CellIndex(idx) }
+}
+
+// TODO: use this type in PowerFluxDftSensor.size
+/// A size of something represented either in grid cells or meters
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum Size {
+    /// Size in meters
+    Meters(Vect),
+    /// Size in grid cells
+    Cells(GridIndex),
+}
+
+impl From<Vect> for Size {
+    fn from(v: Vect) -> Self { Self::Meters(v) }
+}
+
+impl From<GridIndex> for Size {
+    fn from(idx: GridIndex) -> Self { Self::Cells(idx) }
+}
+
+impl Size {
+    pub fn meters(&self, grid_sizing: &GridSizing) -> Vect {
+        match self {
+            Size::Meters(v) => *v,
+            Size::Cells(idx) => idx.as_vect() * grid_sizing.cell_size,
+        }
+    }
+
+    pub fn cells(&self, grid_sizing: &GridSizing) -> GridIndex {
+        match self {
+            Size::Meters(v) => (v / grid_sizing.cell_size).round().as_grid_index(),
+            Size::Cells(idx) => *idx,
+        }
+    }
+}
+
 /// Enum describing cells of a grid
 #[derive(Clone, Debug)]
 pub enum GridCells {
@@ -769,12 +814,135 @@ pub enum GridCells {
         start: Coordinates,
         end: Coordinates,
     },
+    /// A hollow ellipsoid of grid cells—NOT a solid ellipsoid.
+    Ellipsoid {
+        /// Coordinates of ellipsoid center
+        center: Coordinates,
+        /// Radii (lengths of semi-axes) of ellipsoid
+        radii: Size,
+    },
     /// List of specific cells.
     Cells(Vec<Coordinates>),
 }
 
 impl GridCells {
+    pub fn box_region(start: impl Into<Coordinates>, end: impl Into<Coordinates>) -> Self {
+        let start = start.into();
+        let end = end.into();
+        Self::Region { start, end }
+    }
+
+    pub fn ellipsoid(center: impl Into<Coordinates>, radii: impl Into<Size>) -> Self {
+        let center = center.into();
+        let radii = radii.into();
+        Self::Ellipsoid { center, radii }
+    }
+
+    pub fn compute_cell_idxs(self, sizing: &GridSizing) -> TaserResult<Vec<Coordinates>> {
+        // TODO: enable ndarray rayon feature
+        match self {
+            Self::Full => {
+                let (start, end) = self.bounding_box(sizing);
+                Self::box_region(start, end).compute_cell_idxs(sizing)
+            }
+            Self::Region { start, end } => {
+                let start = start.cell_idx(sizing);
+                let end = end.cell_idx(sizing);
+                let n_cells3 = GridIndex::from_index_array(
+                    SpatialAxis::ALL_SPATIAL.map(|a| start[a].abs_diff(end[a]) + 1)
+                )
+                    .n_cells_to_3d()
+                    .as_usizevec3();
+                Ok(
+                    indices(Ix3(n_cells3.z, n_cells3.y, n_cells3.x))
+                        .into_iter()
+                        .map(|(z, y, x)| {
+                            let idx3 = UVec3::new(x as _, y as _, z as _);
+                            (start + GridIndex::from_uvec3(idx3)).into()
+                        })
+                        .collect::<Vec<_>>()
+                )
+            }
+            Self::Ellipsoid { center, radii } => {
+                let r_offset = radii.cells(sizing).as_vect() + 0.5;
+                let r_sq_inv = (r_offset * r_offset).recip();
+                let centerf = center.cell_idx(sizing).as_vect();
+                let (bb_min, bb_max) = self.bounding_box(sizing);
+                let n_cells3 = (bb_max - bb_min + 1)
+                    .n_cells_to_3d()
+                    .as_usizevec3();
+                indices(Ix3(n_cells3.z, n_cells3.y, n_cells3.x))
+                    .into_iter()
+                    .filter_map(|(z, y, x)| { // filter cells using ellipsoid equation
+                        let cell_idx = bb_min + GridIndex::from_uvec3(
+                            UVec3::new(x as _, y as _, z as _)
+                        );
+                        let diff = centerf - cell_idx.as_vect();
+                        let is_inside = ((diff * diff) * r_sq_inv).element_sum() <= 1.;
+                        // check for neighbors outside ellipsoid
+                        let has_neighbor_outside = SpatialAxis::ALL_SPATIAL
+                            .map(|axis| {
+                                let incr = GridIndex::ZERO.with_axis(axis, 1);
+                                let mut neighbor_idx3 = cell_idx + incr;
+                                let mut diff = centerf - neighbor_idx3.as_vect();
+                                let hi_is_outside = ((diff * diff) * r_sq_inv).element_sum() > 1.;
+                                hi_is_outside || {
+                                    neighbor_idx3 = cell_idx.saturating_sub(incr);
+                                    diff = centerf - neighbor_idx3.as_vect();
+                                    ((diff * diff) * r_sq_inv).element_sum() > 1.
+                                }
+                            })
+                            .into_iter()
+                            .any(|b| b);
+                        (is_inside && has_neighbor_outside)
+                            .then(|| {
+                                (!sizing.out_of_simulation(cell_idx))
+                                    .ok_or(GridError::OutOfGrid {
+                                        cell_idx,
+                                        grid_cells: Self::Ellipsoid { center, radii },
+                                        n_cells: sizing.n_cells,
+                                    }.into())
+                                    .map(|_| Coordinates::from(cell_idx))
+                            })
+                    })
+                    .collect::<TaserResult<Vec<_>>>()
+            }
+            Self::Cells(cells) => Ok(cells),
+        }
+    }
+
+    /// Computes `(min, max)` of a bounding box that encompasses all cells of `self`.
+    ///
+    /// `min` and `max` are **inclusive**
+    pub fn bounding_box(&self, sizing: &GridSizing) -> (GridIndex, GridIndex) {
+        match self {
+            Self::Full => (GridIndex::ONE, sizing.n_cells - 2),
+            Self::Region { start, end } => {
+                let (min, max) = (start.cell_idx(sizing), end.cell_idx(sizing));
+                (min.min(max), min.max(max))
+            },
+            Self::Ellipsoid { center, radii } => {
+                let center = center.cell_idx(sizing);
+                let half_extents = radii.cells(sizing);
+                (center - half_extents, center + half_extents)
+            }
+            Self::Cells(cells) => {
+                let iter = cells
+                    .iter()
+                    .map(|c| c.cell_idx(sizing));
+                let min = iter
+                    .clone()
+                    .fold(GridIndex::ZERO, |min, idx| min.min(idx));
+                let max = iter
+                    .fold(GridIndex::ZERO, |max, idx| max.max(idx));
+                (min, max)
+            }
+        }
+    }
+
     /// Computes regions of a grid buffer that contain all grid cells as described in `self`.
+    /// Regions may consist of other cells as well, since it speeds up readbacks that use this function
+    /// for its inputs.
     ///
     /// Returned iterator yields `(offset, count)` items, where `offset` is the offset of grid buffer and
     /// `count` is the number of elements starting from that `offset`.
@@ -808,6 +976,11 @@ impl GridCells {
                     })
                     .collect::<Vec<_>>()
             },
+            GridCells::Ellipsoid { .. } => {
+                // read back box region instead since that requires far less GPU commands
+                let (start, end) = self.bounding_box(grid_sizing);
+                Self::box_region(start, end).compute_buffer_regions(grid_sizing)?
+            }
             GridCells::Cells(coords) => {
                 // TODO: try sorting cell_idxs to reduce number of buffer copies?
                 coords
