@@ -199,7 +199,7 @@ impl PowerFluxDftStates {
                 };
                 Arc::new(DftRegion {
                     frequencies: sensor.frequencies.clone(),
-                    cells: GridCells::Region {
+                    cells: GridCells::Box {
                         start: Coordinates::Grid(plane_min),
                         end: Coordinates::Grid(plane_max),
                     },

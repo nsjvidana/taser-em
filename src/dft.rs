@@ -71,6 +71,7 @@ pub struct DftRegionReadback {
 
 macro_rules! readback_get {
     ($name:ident, $field_flag:expr, $field_str:expr, $field_start:ident) => {
+        /// Gets the raw field DFT data as a 3D array
         pub fn $name(&self, region: &Arc<DftRegion>, freq_idx: usize, state: &DftRegionStates) -> TaserResult<ndarray::Array3<ComplexVec3>> {
             let gpu_region = state
                 .region_data
@@ -337,7 +338,7 @@ impl DftRegionDescription {
         };
 
         let selff = match &region.cells {
-            GridCells::Full | GridCells::Region { .. } => box_region()?,
+            GridCells::Full | GridCells::Box { .. } => box_region()?,
             GridCells::Ellipsoid { center, radii } => {
                 Self::Ellipsoid {
                     center: center.cell_idx(grid_sizing),

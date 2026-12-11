@@ -102,7 +102,7 @@ pub async fn binary_grating() -> anyhow::Result<()> {
             end.x -= 1;
         }
 
-        let cells = GridCells::Region {
+        let cells = GridCells::Box {
             start: Coordinates::CellIndex(start),
             end: Coordinates::CellIndex(end),
         };
@@ -117,7 +117,7 @@ pub async fn binary_grating() -> anyhow::Result<()> {
             end.x -= 1;
         }
 
-        let cells = GridCells::Region {
+        let cells = GridCells::Box {
             start: Coordinates::CellIndex(start),
             end: Coordinates::CellIndex(end),
         };

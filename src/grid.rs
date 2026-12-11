@@ -805,12 +805,13 @@ impl Size {
 /// Enum describing cells of a grid
 #[derive(Clone, Debug)]
 pub enum GridCells {
-    /// Entire grid
+    /// Box-shaped region of entire grid (excluding boundary cells)
     Full,
     /// Box-shaped region of cells
     ///
-    /// `start` and `end` are **inclusive**
-    Region {
+    /// `start` and `end` are **inclusive**, so making them coplanar will make a one-cell-thick "box"
+    /// shaped like a plane
+    Box {
         start: Coordinates,
         end: Coordinates,
     },
@@ -829,7 +830,7 @@ impl GridCells {
     pub fn box_region(start: impl Into<Coordinates>, end: impl Into<Coordinates>) -> Self {
         let start = start.into();
         let end = end.into();
-        Self::Region { start, end }
+        Self::Box { start, end }
     }
 
     pub fn ellipsoid(center: impl Into<Coordinates>, radii: impl Into<Size>) -> Self {
@@ -845,7 +846,7 @@ impl GridCells {
                 let (start, end) = self.bounding_box(sizing);
                 Self::box_region(start, end).compute_cell_idxs(sizing)
             }
-            Self::Region { start, end } => {
+            Self::Box { start, end } => {
                 let start = start.cell_idx(sizing);
                 let end = end.cell_idx(sizing);
                 let n_cells3 = GridIndex::from_index_array(
@@ -912,7 +913,7 @@ impl GridCells {
     pub fn bounding_box(&self, sizing: &GridSizing) -> (GridIndex, GridIndex) {
         match self {
             Self::Full => (GridIndex::ONE, sizing.n_cells - 2),
-            Self::Region { start, end } => {
+            Self::Box { start, end } => {
                 let (min, max) = (start.cell_idx(sizing), end.cell_idx(sizing));
                 (min.min(max), min.max(max))
             },
@@ -945,7 +946,7 @@ impl GridCells {
         let n_cells = grid_sizing.n_cells;
         let buf_regions = match self {
             GridCells::Full => vec![(0, n_cells.element_product() as usize)],
-            GridCells::Region { start, end } => {
+            GridCells::Box { start, end } => {
                 let pt1 = start.cell_idx(grid_sizing);
                 let pt2 = end.cell_idx(grid_sizing);
                 let start = pt1.min(pt2);
