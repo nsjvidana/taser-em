@@ -919,7 +919,7 @@ impl GridCells {
             },
             Self::Ellipsoid { center, radii } => {
                 let center = center.cell_idx(sizing);
-                let half_extents = radii.cells(sizing);
+                let half_extents = radii.cells(sizing) + 1; // 1 extra cell for spatial interpolation
                 (center - half_extents, center + half_extents)
             }
             Self::Cells(cells) => {
