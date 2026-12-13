@@ -109,17 +109,36 @@ impl DftRegionReadback {
     readback_get!(get_en, DftFields::EN, "En", en_dfts_start);
     readback_get!(get_sn, DftFields::SN, "Sn", sn_dfts_start);
 
-    // r is radius
-    // theta - angle from +z towards +xy plane quadrant (0 to pi)
-    // phi - azimuthal angle from +x on x-y plane (0 to 2pi)
-    pub fn try_get_spherical(
-        state: &DftRegionStates,
+    pub fn as_ellipsoid<'state, 'dft>(
+        &'dft self,
+        state: &'state DftRegionStates,
         region: &Arc<DftRegion>,
-        r: Real,
-        theta: Real,
-        phi: Real
-    ) -> TaserResult<ComplexVec3> {
-        todo!("either implement this, or make structs for each kind of region that have special readback fns")
+        dft_vector_field: VectorFieldDft,
+        freq_idx: usize
+    ) -> TaserResult<EllipsoidDftRead<'state, 'dft>> {
+        let gpu_data = state.get_region_data(region)?;
+        if !matches!(gpu_data.desc, DftRegionDescription::Ellipsoid { .. }) {
+            Err(DftError::InvalidRegionType {
+                expected: "Ellipsoid",
+                received: gpu_data.desc.region_type()
+            })?
+        }
+
+        let dft_range = gpu_data
+            .gpu_structs
+            .get(freq_idx)
+            .and_then(|s| region.fields.contains(dft_vector_field.into()).then_some(s))
+            .map(|s| {
+                let start = match dft_vector_field {
+                    VectorFieldDft::H => s.h_dfts_start as usize,
+                    VectorFieldDft::En => s.en_dfts_start as usize,
+                    VectorFieldDft::Sn => s.sn_dfts_start as usize,
+                };
+                start..(start + s.cell_count as usize)
+            })
+            .ok_or_else(|| DftError::CannotFindVectorDFT(dft_vector_field.into(), region.clone(), freq_idx))?;
+
+        Ok(EllipsoidDftRead { desc: &gpu_data.desc, dfts: &self.dfts[dft_range] })
     }
 
     pub fn sync(&mut self, backend: &GpuBackend, state: &DftRegionStates) -> TaserResult<()> {
@@ -145,6 +164,62 @@ impl DftRegionReadback {
     }
 }
 
+pub struct EllipsoidDftRead<'state, 'dft> {
+    pub(crate) desc: &'state DftRegionDescription,
+    /// Contiguous slice containing all DFTs of a specific vector field
+    pub(crate) dfts: &'dft [ComplexVec3],
+}
+
+impl EllipsoidDftRead<'_, '_> {
+    /// - `theta` - angle from +z towards +xy plane quadrant (0 to pi)
+    /// - `phi` - azimuthal angle from +x on x-y plane (0 to 2pi)
+    pub fn get_vector(&self, theta: Real, phi: Real) -> ComplexVec3 {
+        let DftRegionDescription::Ellipsoid { center, radii, cell_idxs, grid_sizing } =
+            self.desc else { unreachable!() };
+        let center3 = center.cell_idx_to_3d();
+        let radii3f = radii.cell_idx_to_3d().as_vec3();
+        let query_idx3 = UVec3::new(
+            center3.x + (radii3f.x * phi.cos() * theta.sin()).round() as Index,
+            center3.y + (radii3f.y * phi.sin() * theta.sin()).round() as Index,
+            center3.z + (radii3f.z * theta.cos()).round() as Index,
+        );
+        let query_idx = GridIndex::from_uvec3(query_idx3);
+        // get nearest neighbor to query idx
+        cell_idxs
+            .iter()
+            .position(|c| c.cell_idx(grid_sizing).abs_diff(query_idx).length_squared() <= DIM as Index)
+            .map(|v_idx| self.dfts[v_idx])
+            .unwrap()
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum VectorFieldDft {
+    H,
+    En,
+    Sn,
+}
+
+impl From<VectorFieldDft> for &'static str {
+    fn from(value: VectorFieldDft) -> Self {
+        match value {
+            VectorFieldDft::H => "H",
+            VectorFieldDft::En => "En",
+            VectorFieldDft::Sn => "Sn",
+        }
+    }
+}
+
+impl From<VectorFieldDft> for DftFields {
+    fn from(value: VectorFieldDft) -> Self {
+        match value {
+            VectorFieldDft::H => DftFields::H,
+            VectorFieldDft::En => DftFields::EN,
+            VectorFieldDft::Sn => DftFields::SN,
+        }
+    }
+}
+
 pub struct DftRegionStates {
     region_data: Vec<DftRegionGpuData>,
     params: GpuBuffer<GpuDftRegionsParams>,
@@ -160,11 +235,6 @@ impl DftRegionStates {
 
         let dt = args.simulation.fdtd_parameters.dt;
         let grid_sizing = &args.grid_sizing;
-        let cell_idx_last = grid_sizing.n_cells - 1;
-        let grid_extents_world = Aabb::new(
-            Coordinates::CellIndex(GridIndex::ZERO).world_pos(grid_sizing).to_3d(Vec3::ZERO),
-            Coordinates::CellIndex(grid_sizing.n_cells).world_pos(grid_sizing).to_3d(Vec3::ZERO)
-        );
 
         let mut dfts_len = 0;
         let mut cell_flat_idxs_len = 0;
@@ -229,8 +299,8 @@ impl DftRegionStates {
                             ((n_cells3.y * n_cells3.z) + (n_cells3.x * n_cells3.z) + (n_cells3.x * n_cells3.y));
                         let uninit_struct = GpuDftRegion {
                             region_type: GpuDftRegionType::Box,
-                            dft_fields: region.fields,
-                            cell_count: n_cells3.element_product(),
+                            dft_fields: fields,
+                            cell_count: cell_count as _,
                             n_cells3,
                             flat_idx_incrs: GridIndex::flat_idx_incrs(GridIndex::from_uvec3(n_cells3)),
                             min_cell_idx3,
@@ -284,8 +354,13 @@ impl DftRegionStates {
     pub fn all_region_data(&self) -> &[DftRegionGpuData] { &self.region_data }
 
     pub fn get_region_desc(&self, region: &Arc<DftRegion>) -> TaserResult<&DftRegionDescription> {
-        self.region_data.iter()
-            .find_map(|v| Arc::ptr_eq(&v.ptr, region).then_some(&v.desc))
+        self.get_region_data(region).map(|data| &data.desc)
+    }
+
+    pub(crate) fn get_region_data(&self, region: &Arc<DftRegion>) -> TaserResult<&DftRegionGpuData> {
+        self.region_data
+            .iter()
+            .find(|v| Arc::ptr_eq(&v.ptr, region))
             .ok_or_else(|| DftError::CannotFindRegion(region.clone()).into())
     }
 }
@@ -315,6 +390,7 @@ pub enum DftRegionDescription {
         center: GridIndex,
         radii: GridIndex,
         cell_idxs: Vec<Coordinates>,
+        grid_sizing: GridSizing,
     },
     Cells {
         fields: DftFields,
@@ -344,11 +420,20 @@ impl DftRegionDescription {
                     center: center.cell_idx(grid_sizing),
                     radii: radii.cells(grid_sizing),
                     cell_idxs: region.cells.compute_cell_idxs(grid_sizing)?,
+                    grid_sizing: grid_sizing.clone(),
                 }
             }
             GridCells::Cells(..) => Self::Cells { fields: region.fields },
         };
         Ok(selff)
+    }
+
+    pub fn region_type(&self) -> &'static str {
+        match self {
+            DftRegionDescription::Box { .. } => "Box",
+            DftRegionDescription::Ellipsoid { .. } => "Ellipsoid",
+            DftRegionDescription::Cells { .. } => "Cells",
+        }
     }
 }
 
@@ -386,6 +471,9 @@ pub enum DftError {
         region: Arc<DftRegion>,
         grid_extents_world: Aabb,
     },
-    #[error("DFT region has zero thickness: {0:?}")]
-    InvalidRegionSize(Arc<DftRegion>),
+    #[error("Didn't get expected DFT region type {expected}. Got {received} instead")]
+    InvalidRegionType {
+        expected: &'static str,
+        received: &'static str
+    },
 }

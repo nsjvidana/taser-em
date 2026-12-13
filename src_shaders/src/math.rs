@@ -86,6 +86,9 @@ pub trait VectorValueExt: Sized {
     /// # Panics
     /// Panics when `self` has no component along `axis`.
     fn with_axis(self, axis: impl Into<Axis>, v: Self::Element) -> Self;
+    /// Find squared length of vector. Faster than regular `length` functions since it avoids
+    /// a square root operation.
+    fn length_squared(self) -> Self::Element;
 }
 
 macro_rules! dim1_or_else {
@@ -187,6 +190,14 @@ macro_rules! impl_vector_value_ext {
                 let mut selff = self;
                 selff.dyn_insert(axis.into(), v);
                 selff
+            }
+
+            #[inline]
+            fn length_squared(self) -> Self::Element {
+                cfg_select! {
+                    feature = "dim1" => self * self,
+                    _ => self.length_squared()
+                }
             }
         }
     };
@@ -291,8 +302,12 @@ pub trait GridIndexExt: VectorValueExt {
     fn from_flat_idx(idx: u32, n_cells: GridIndex) -> GridIndex;
     fn to_flat_idx(self, n_cells: GridIndex) -> u32;
     fn flat_idx_incrs(n_cells: Self) -> UVec3;
+    /// Absolute value of difference between two vectors. Faster than converting to integer vector to
+    /// find the same value.
+    fn abs_diff(self, rhs: Self) -> Self;
 }
 
+// TODO: move docs from this impl block to GridIndexExt docs for consistency
 impl GridIndexExt for GridIndex {
     #[inline]
     fn div_ceil(self, rhs: GridIndex) -> GridIndex {
@@ -412,6 +427,22 @@ impl GridIndexExt for GridIndex {
         GridIndex::from_index_array(SpatialAxis::ALL_SPATIAL.map(|s_a| {
             GridIndex::ZERO.with_axis(s_a, 1).to_flat_idx(n_cells)
         })).to_3d(UVec3::ZERO)
+    }
+
+    #[inline]
+    fn abs_diff(self, rhs: Self) -> Self {
+        cfg_select! {
+            feature = "dim1" => self.abs_diff(rhs),
+            feature = "dim2" => Self::new(
+                self.x.abs_diff(rhs.x),
+                self.y.abs_diff(rhs.y),
+            ),
+            feature = "dim3" => Self::new(
+                self.x.abs_diff(rhs.x),
+                self.y.abs_diff(rhs.y),
+                self.z.abs_diff(rhs.z),
+            ),
+        }
     }
 }
 
