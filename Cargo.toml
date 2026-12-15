@@ -45,6 +45,7 @@ spirv-std = { version = "0.10.0", features = ["default"] }
 kiss3d = { version = "0.47.0", features = ["egui"] }
 egui_plot = "0.37"
 glamx = { version = "0.3", features = ["bytemuck"] }
+nalgebra = { version = "0.35.0", features = ["convert-glam033"] }
 num-complex = { version = "0.4.6", default-features = false, features = ["bytemuck", "libm"] }
 mesh-loader = { version = "0.1.13", features = ["stl", "collada", "obj"] }
 ndarray = "0.17.2"

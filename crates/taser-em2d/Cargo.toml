@@ -32,6 +32,7 @@ parry3d.workspace = true
 khal.workspace = true
 taser-em-shaders = { package = "taser-em-shaders2d", path = "../taser-em-shaders2d" }
 glamx.workspace = true
+nalgebra.workspace = true
 mesh-loader.workspace = true
 ndarray.workspace = true
 rayon = { workspace = true, optional = true }
